@@ -1,0 +1,60 @@
+[project]
+name = "jarvis"
+version = "0.1.0"
+description = "JARVIS - Zero-budget, low-latency personal AI voice assistant in Python"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+dependencies = [
+    "beautifulsoup4>=4.12.0",
+    "comtypes>=1.4.0",
+    "google-genai>=3.2.0",
+    "httpx>=0.27.0",
+    "huggingface-hub>=0.26.0",
+    "mss>=10.0.0",
+    "numpy>=1.26.0",
+    "onnxruntime>=1.20.0",
+    "openwakeword>=0.6.0",
+    "pillow>=11.0.0",
+    "psutil>=6.0.0",
+    "pycaw>=20240210",
+    "pydantic>=2.9.0",
+    "pydantic-settings>=2.6.0",
+    "pyside6-essentials>=6.7.0",
+    "python-dotenv>=1.0.1",
+    "pyyaml>=6.0.2",
+    "screen-brightness-control>=0.24.0",
+    "sounddevice>=0.5.0",
+    "structlog>=24.4.0",
+    "tokenizers>=0.20.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+    "ruff>=0.8.0",
+]
+
+[project.scripts]
+jarvis = "jarvis.main:main"
+
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/jarvis"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["src"]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ASYNC"]

@@ -1,0 +1,400 @@
+"""Application settings loaded from YAML defaults, .env, and environment variables."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from dotenv import dotenv_values
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+
+
+class AppConfig(BaseModel):
+    """Core application paths and metadata."""
+
+    name: str = "JARVIS"
+    version: str = "0.1.0"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    data_dir: str = "data"
+    logs_dir: str = "data/logs"
+    cache_dir: str = ".cache"
+
+
+class AudioConfig(BaseModel):
+    """Audio stream parameters for 16 kHz capture and 24 kHz playback."""
+
+    input_sample_rate: int = Field(default=16000, ge=8000, le=48000)
+    output_sample_rate: int = Field(default=24000, ge=8000, le=48000)
+    channels: int = Field(default=1, ge=1, le=2)
+    chunk_ms: int = Field(default=20, ge=10, le=100)
+    prebuffer_ms: int = Field(default=40, ge=0, le=500)
+    playback_buffer_seconds: float = Field(default=8.0, ge=1.0, le=30.0)
+    fade_out_ms: int = Field(default=5, ge=0, le=50)
+    rms_emit_hz: int = Field(default=25, ge=5, le=60)
+    capture_queue_max_frames: int = Field(default=100, ge=10, le=1000)
+    vad_threshold: float = Field(default=0.5, ge=0.05, le=0.95)
+    vad_silence_ms: int = Field(default=650, ge=150, le=3000)
+    preroll_ms: int = Field(default=500, ge=100, le=2000)
+    echo_guard_mode: Literal["full_duplex", "adaptive_vad", "half_duplex"] = "half_duplex"
+    echo_vad_threshold: float = Field(default=0.85, ge=0.3, le=0.99)
+    echo_tail_holdoff_ms: int = Field(default=450, ge=100, le=1500)
+    input_device: str | int | None = None
+    output_device: str | int | None = None
+
+
+class BrainConfig(BaseModel):
+    """Gemini Live and reasoning configuration."""
+
+    model: str = "gemini-4-live"
+    api_version: str = "v1beta"
+    consolidation_model: str = "gemini-4-hydrogen"
+    thinking_level: Literal["minimal", "low", "medium", "high"] = "minimal"
+    voice_name: str | None = "ta-in-techagent-2"
+    voice_language_code: str | None = None
+    language_mode: Literal["adaptive", "english", "tamil"] = "adaptive"
+    persona_register: Literal["respectful_tanglish", "casual_buddy", "formal_butler"] = (
+        "respectful_tanglish"
+    )
+    enable_google_search: bool = False
+
+
+class LifecycleConfig(BaseModel):
+    """Session lifecycle and local wake/sleep triggers."""
+
+    start_sleeping: bool = False
+    warm_standby_idle_seconds: int = Field(default=90, ge=15, le=115)
+    wake_word_threshold: float = Field(default=0.5, ge=0.1, le=0.99)
+    wake_word_model: str = "hey_jarvis"
+    wake_phrases: list[str] = Field(default_factory=lambda: ["hey jarvis", "wake up", "jarvis"])
+    sleep_phrases: list[str] = Field(
+        default_factory=lambda: ["go to sleep", "sleep now", "thoongu"]
+    )
+
+
+class MemoryConfig(BaseModel):
+    """Local 3-layer memory configuration."""
+
+    db_filename: str = "jarvis_memory.db"
+    embedding_model: str = "intfloat/multilingual-e5-small"
+    incognito_default: bool = False
+    enable_embeddings: bool = True
+    working_memory_max_turns: int = Field(default=40, ge=5, le=200)
+    max_context_facts: int = Field(default=25, ge=0, le=100)
+    max_context_episodes: int = Field(default=5, ge=0, le=20)
+    consolidation_timeout_seconds: float = Field(default=20.0, ge=3.0, le=60.0)
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:3b"
+
+
+class GUIConfig(BaseModel):
+    """PySide6 HUD configuration."""
+
+    orb_always_on_top: bool = True
+    hotkey: str = "Ctrl+Shift+J"
+    tamil_font: str = "Nirmala UI"
+
+
+class ToolsConfig(BaseModel):
+    """Built-in Windows PC, web, file, shell, UI, and productivity tool settings."""
+
+    default_location: str | None = None
+    weather_timeout_seconds: float = Field(default=10.0, ge=2.0, le=30.0)
+    web_fetch_timeout_seconds: float = Field(default=12.0, ge=2.0, le=30.0)
+    webpage_max_chars: int = Field(default=4000, ge=500, le=20000)
+    productivity_poll_seconds: float = Field(default=0.5, ge=0.1, le=10.0)
+    enable_windows_toasts: bool = True
+    file_read_max_lines: int = Field(default=250, ge=20, le=1000)
+    file_read_max_chars: int = Field(default=16000, ge=1000, le=64000)
+    file_search_max_results: int = Field(default=50, ge=5, le=200)
+    shell_default_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    shell_max_output_chars: int = Field(default=4000, ge=500, le=16000)
+    app_aliases: dict[str, str] = Field(
+        default_factory=lambda: {
+            "notepad": "notepad.exe",
+            "calculator": "calc.exe",
+            "calc": "calc.exe",
+            "paint": "mspaint.exe",
+            "explorer": "explorer.exe",
+            "files": "explorer.exe",
+            "settings": "ms-settings:",
+            "chrome": "chrome.exe",
+            "edge": "msedge.exe",
+            "vscode": "code",
+            "spotify": "spotify",
+            "vlc": "vlc.exe",
+        }
+    )
+
+
+class SecurityPolicyConfig(BaseModel):
+    """3-tier security guardrails and path/command boundaries."""
+
+    version: int = 1
+    default_external_mcp_tier: Literal["safe", "confirm", "restricted"] = "confirm"
+    confirmation_timeout_seconds: int = Field(default=30, ge=5, le=300)
+    screen_vision_opt_in_required: bool = True
+    allowed_roots: list[str] = Field(default_factory=list)
+    blocked_paths: list[str] = Field(default_factory=list)
+    blocked_shell_patterns: list[str] = Field(default_factory=list)
+
+
+class VisionConfig(BaseModel):
+    """Tier-3 opt-in screen capture, resize, and diff-throttling configuration."""
+
+    max_fps: float = Field(default=1.0, ge=0.2, le=2.0)
+    max_width: int = Field(default=1280, ge=320, le=1920)
+    max_height: int = Field(default=720, ge=240, le=1080)
+    jpeg_quality: int = Field(default=75, ge=30, le=95)
+    diff_threshold: float = Field(default=0.02, ge=0.0, le=0.5)
+    idle_heartbeat_seconds: float = Field(default=0.0, ge=0.0, le=60.0)
+    media_resolution: Literal["low", "medium", "high"] = "medium"
+    default_target: Literal["primary", "active_window"] = "primary"
+    blocked_window_patterns: list[str] = Field(
+        default_factory=lambda: [
+            ".env",
+            "1password",
+            "bitwarden",
+            "keepass",
+            "lastpass",
+            "dashlane",
+            "credential manager",
+            "windows security",
+            "inprivate",
+            "incognito",
+        ]
+    )
+
+
+class JarvisSettings(BaseSettings):
+    """Unified settings combining environment secrets and YAML configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    jarvis_home: Path = Field(default=PROJECT_ROOT, alias="JARVIS_HOME")
+    jarvis_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] | None = Field(
+        default=None, alias="JARVIS_LOG_LEVEL"
+    )
+    gemini_api_key: SecretStr | None = Field(default=None, alias="GEMINI_API_KEY")
+    _env_file_path: Path | None = PrivateAttr(default=None)
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        """Prefer explicit init args and project .env over stale OS environment variables."""
+        return (init_settings, dotenv_settings, env_settings, file_secret_settings)
+
+    app: AppConfig = Field(default_factory=AppConfig)
+    audio: AudioConfig = Field(default_factory=AudioConfig)
+    brain: BrainConfig = Field(default_factory=BrainConfig)
+    lifecycle: LifecycleConfig = Field(default_factory=LifecycleConfig)
+    memory: MemoryConfig = Field(default_factory=MemoryConfig)
+    gui: GUIConfig = Field(default_factory=GUIConfig)
+    tools: ToolsConfig = Field(default_factory=ToolsConfig)
+    vision: VisionConfig = Field(default_factory=VisionConfig)
+    security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
+
+    @property
+    def effective_log_level(self) -> str:
+        """Return env log-level override when set, otherwise YAML app.log_level."""
+        return self.jarvis_log_level or self.app.log_level
+
+    @property
+    def data_path(self) -> Path:
+        """Resolved runtime data directory anchored under jarvis_home."""
+        return self._resolve_under_home(self.app.data_dir)
+
+    @property
+    def logs_path(self) -> Path:
+        """Resolved logs directory anchored under jarvis_home."""
+        return self._resolve_under_home(self.app.logs_dir)
+
+    @property
+    def cache_path(self) -> Path:
+        """Resolved ML cache directory anchored under jarvis_home."""
+        return self._resolve_under_home(self.app.cache_dir)
+
+    @property
+    def db_path(self) -> Path:
+        """Resolved SQLite memory database path."""
+        return self.data_path / self.memory.db_filename
+
+    @property
+    def has_gemini_api_key(self) -> bool:
+        """Return True when a non-empty GEMINI_API_KEY is available."""
+        return bool(self.gemini_api_key and self.gemini_api_key.get_secret_value().strip())
+
+    @property
+    def env_file_path(self) -> Path | None:
+        """Return the .env file path inspected when loading these settings."""
+        return self._env_file_path
+
+    def _resolve_under_home(self, path_str: str) -> Path:
+        candidate = Path(path_str)
+        if candidate.is_absolute():
+            return candidate
+        return (self.jarvis_home / candidate).resolve()
+
+    def ensure_runtime_dirs(self) -> None:
+        """Create runtime data, logs, and local cache directories on disk."""
+        self.data_path.mkdir(parents=True, exist_ok=True)
+        self.logs_path.mkdir(parents=True, exist_ok=True)
+        self.cache_path.mkdir(parents=True, exist_ok=True)
+
+    def configure_cache_environment(self, overwrite: bool = False) -> dict[str, str]:
+        """Anchor HuggingFace, Torch, FastEmbed, and OpenWakeWord caches under D:\\."""
+        cache_root = self.cache_path
+        targets = {
+            "HF_HOME": str(cache_root / "huggingface"),
+            "TORCH_HOME": str(cache_root / "torch"),
+            "FASTEMBED_CACHE_PATH": str(cache_root / "fastembed"),
+            "OPENWAKEWORD_CACHE_DIR": str(cache_root / "openwakeword"),
+        }
+        applied: dict[str, str] = {}
+        for var_name, target_dir in targets.items():
+            Path(target_dir).mkdir(parents=True, exist_ok=True)
+            if overwrite or not os.environ.get(var_name):
+                os.environ[var_name] = target_dir
+            applied[var_name] = os.environ[var_name]
+        return applied
+
+
+def _read_yaml_dict(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {}
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return raw if isinstance(raw, dict) else {}
+
+
+def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
+    merged: dict[str, Any] = dict(base)
+    for key, val in override.items():
+        if isinstance(val, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge(merged[key], val)
+        else:
+            merged[key] = val
+    return merged
+
+
+def user_settings_path(settings: JarvisSettings) -> Path:
+    """Return path to gitignored per-user overrides file under data/."""
+    return settings.data_path / "user_settings.yaml"
+
+
+def save_user_settings(settings: JarvisSettings, path: Path | None = None) -> Path:
+    """Atomically persist non-secret runtime sections into data/user_settings.yaml."""
+    target = path or user_settings_path(settings)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        section: getattr(settings, section).model_dump(mode="json")
+        for section in ("audio", "brain", "memory", "gui", "vision")
+    }
+    tmp_path = target.with_name(f".{target.name}.tmp")
+    tmp_path.write_text(
+        yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    tmp_path.replace(target)
+    return target
+
+
+def _expand_policy_placeholders(policy_data: dict[str, Any], jarvis_home: Path) -> dict[str, Any]:
+    user_home = Path.home().as_posix()
+    jarvis_posix = jarvis_home.resolve().as_posix()
+
+    def _expand(items: list[str]) -> list[str]:
+        return [
+            item.replace("{JARVIS_HOME}", jarvis_posix).replace("{USER_HOME}", user_home)
+            for item in items
+        ]
+
+    expanded = dict(policy_data)
+    if isinstance(expanded.get("allowed_roots"), list):
+        expanded["allowed_roots"] = _expand(expanded["allowed_roots"])
+    if isinstance(expanded.get("blocked_paths"), list):
+        expanded["blocked_paths"] = _expand(expanded["blocked_paths"])
+    return expanded
+
+
+def describe_gemini_key_source(env_file: Path | None = None) -> tuple[str, bool]:
+    """Return (source_label, has_conflict) for GEMINI_API_KEY without exposing secrets."""
+    resolved_env = env_file if env_file is not None else (PROJECT_ROOT / ".env")
+    dotenv_val = ""
+    if resolved_env.exists():
+        raw = dotenv_values(resolved_env).get("GEMINI_API_KEY")
+        dotenv_val = (raw or "").strip()
+    os_val = (os.environ.get("GEMINI_API_KEY") or "").strip()
+
+    if dotenv_val and os_val:
+        if dotenv_val == os_val:
+            return "both_match", False
+        return "dotenv", True
+    if dotenv_val:
+        return "dotenv", False
+    if os_val:
+        return "os_env", False
+    return "missing", False
+
+
+def load_settings(
+    config_path: Path | None = None,
+    security_path: Path | None = None,
+    env_file: Path | None = None,
+    ensure_dirs: bool = True,
+    anchor_caches: bool = True,
+) -> JarvisSettings:
+    """Load JARVIS settings from YAML files and environment overrides."""
+    base_dir = PROJECT_ROOT
+    cfg_file = config_path or (base_dir / "config" / "default_config.yaml")
+    sec_file = security_path or (base_dir / "config" / "security_policy.yaml")
+    resolved_env = env_file if env_file is not None else (base_dir / ".env")
+
+    # Instantiate once with minimal kwargs so env/JARVIS_HOME resolves first.
+    env_bootstrap = JarvisSettings(_env_file=resolved_env if resolved_env.exists() else None)
+    yaml_data = _read_yaml_dict(cfg_file)
+    if config_path is None:
+        app_section = yaml_data.get("app") if isinstance(yaml_data.get("app"), dict) else {}
+        data_rel = str(app_section.get("data_dir") or "data")
+        data_candidate = Path(data_rel)
+        resolved_data = (
+            data_candidate
+            if data_candidate.is_absolute()
+            else (env_bootstrap.jarvis_home / data_candidate)
+        )
+        user_cfg = _read_yaml_dict(resolved_data / "user_settings.yaml")
+        if user_cfg:
+            yaml_data = _deep_merge(yaml_data, user_cfg)
+    sec_data = _expand_policy_placeholders(
+        _read_yaml_dict(sec_file),
+        jarvis_home=env_bootstrap.jarvis_home,
+    )
+
+    merged: dict[str, Any] = {**yaml_data}
+    if sec_data:
+        merged["security"] = sec_data
+
+    settings = JarvisSettings(
+        _env_file=resolved_env if resolved_env.exists() else None,
+        **merged,
+    )
+    settings._env_file_path = resolved_env
+    if ensure_dirs:
+        settings.ensure_runtime_dirs()
+    if anchor_caches:
+        settings.configure_cache_environment()
+    return settings

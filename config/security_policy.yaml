@@ -1,0 +1,35 @@
+version: 1
+default_external_mcp_tier: "confirm"
+confirmation_timeout_seconds: 30
+screen_vision_opt_in_required: true
+
+allowed_roots:
+  - "{JARVIS_HOME}"
+  - "{USER_HOME}/Documents"
+  - "{USER_HOME}/Desktop"
+  - "{USER_HOME}/Downloads"
+
+blocked_paths:
+  - "C:/Windows"
+  - "C:/Program Files"
+  - "C:/Program Files (x86)"
+  - "{USER_HOME}/.ssh"
+  - "{USER_HOME}/.gnupg"
+  - "{USER_HOME}/AppData/Local/Google/Chrome/User Data"
+
+blocked_shell_patterns:
+  - "format "
+  - "diskpart"
+  - "bcdedit"
+  - "reg delete"
+  - "Remove-Item -Recurse -Force C:\\"
+  - "rm -rf /"
+  - "-encodedcommand"
+  - "invoke-expression"
+  - "-verb runas"
+  - "set-executionpolicy"
+  - "stop-computer"
+  - "restart-computer"
+  - "clear-recyclebin"
+  - "del /s /q c:\\"
+  - "cipher /w:"

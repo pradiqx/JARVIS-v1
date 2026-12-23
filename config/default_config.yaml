@@ -1,0 +1,115 @@
+app:
+  name: "JARVIS"
+  version: "0.1.0"
+  log_level: "INFO"
+  data_dir: "data"
+  logs_dir: "data/logs"
+  cache_dir: ".cache"
+
+audio:
+  input_sample_rate: 16000
+  output_sample_rate: 24000
+  channels: 1
+  chunk_ms: 20
+  prebuffer_ms: 40
+  playback_buffer_seconds: 8.0
+  fade_out_ms: 5
+  rms_emit_hz: 25
+  capture_queue_max_frames: 100
+  vad_threshold: 0.5
+  vad_silence_ms: 650
+  preroll_ms: 500
+  echo_guard_mode: "half_duplex"
+  echo_vad_threshold: 0.85
+  echo_tail_holdoff_ms: 450
+  input_device: null
+  output_device: null
+
+brain:
+  model: "gemini-4-live"
+  api_version: "v1beta"
+  consolidation_model: "gemini-4-hydrogen"
+  thinking_level: "minimal"
+  voice_name: "ta-in-techagent-2"
+  voice_language_code: null
+  language_mode: "adaptive"
+  persona_register: "respectful_tanglish"
+  enable_google_search: false
+
+lifecycle:
+  start_sleeping: false
+  warm_standby_idle_seconds: 90
+  wake_word_threshold: 0.5
+  wake_word_model: "hey_jarvis"
+  wake_phrases:
+    - "hey jarvis"
+    - "wake up"
+    - "jarvis"
+  sleep_phrases:
+    - "go to sleep"
+    - "sleep now"
+    - "thoongu"
+
+memory:
+  db_filename: "jarvis_memory.db"
+  embedding_model: "intfloat/multilingual-e5-small"
+  incognito_default: false
+  enable_embeddings: true
+  working_memory_max_turns: 40
+  max_context_facts: 25
+  max_context_episodes: 5
+  consolidation_timeout_seconds: 20.0
+  ollama_base_url: "http://127.0.0.1:11434"
+  ollama_model: "qwen2.5:3b"
+
+gui:
+  orb_always_on_top: true
+  hotkey: "Ctrl+Shift+J"
+  tamil_font: "Nirmala UI"
+
+tools:
+  default_location: null
+  weather_timeout_seconds: 10.0
+  web_fetch_timeout_seconds: 12.0
+  webpage_max_chars: 4000
+  productivity_poll_seconds: 0.5
+  enable_windows_toasts: true
+  file_read_max_lines: 250
+  file_read_max_chars: 16000
+  file_search_max_results: 50
+  shell_default_timeout_seconds: 15.0
+  shell_max_output_chars: 4000
+  app_aliases:
+    notepad: "notepad.exe"
+    calculator: "calc.exe"
+    calc: "calc.exe"
+    paint: "mspaint.exe"
+    explorer: "explorer.exe"
+    files: "explorer.exe"
+    settings: "ms-settings:"
+    chrome: "chrome.exe"
+    edge: "msedge.exe"
+    vscode: "code"
+    spotify: "spotify"
+    vlc: "vlc.exe"
+
+vision:
+  max_fps: 1.0
+  max_width: 1280
+  max_height: 720
+  jpeg_quality: 75
+  diff_threshold: 0.02
+  idle_heartbeat_seconds: 0.0
+  media_resolution: "medium"
+  default_target: "primary"
+  blocked_window_patterns:
+    - ".env"
+    - "1password"
+    - "bitwarden"
+    - "keepass"
+    - "lastpass"
+    - "dashlane"
+    - "credential manager"
+    - "windows security"
+    - "inprivate"
+    - "incognito"

@@ -1,0 +1,449 @@
+import QtQuick
+import QtQuick.Controls
+import QtQuick.Layouts
+
+Item {
+    id: memRoot
+
+    property bool showEditor: false
+    property string selectedCategory: "general"
+
+    readonly property var categoryOptions: ["general", "personal", "preference", "work", "routine"]
+
+    ColumnLayout {
+        anchors.fill: parent
+        spacing: 8
+
+        // Top toolbar: status, Consolidate, Incognito, + Fact
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Text {
+                Layout.fillWidth: true
+                text: jarvisBridge.memoryStatusText
+                color: "#8EC3D8"
+                font.family: jarvisBridge.tamilFont
+                font.pixelSize: 11
+                elide: Text.ElideRight
+            }
+
+            Button {
+                implicitHeight: 26
+                text: memRoot.showEditor ? "Close Editor" : "+ Fact"
+                onClicked: memRoot.showEditor = !memRoot.showEditor
+                contentItem: Text {
+                    text: parent.text
+                    color: "#00E5FF"
+                    font.pixelSize: 11
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: parent.hovered ? "#193044" : "#111D2C"
+                    border.width: 1
+                    border.color: "#00B8D4"
+                }
+            }
+
+            Button {
+                implicitHeight: 26
+                text: "Consolidate"
+                onClicked: jarvisBridge.consolidateMemoryNow()
+                contentItem: Text {
+                    text: parent.text
+                    color: "#DCEFF7"
+                    font.pixelSize: 11
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: parent.hovered ? "#1E3046" : "#121E2D"
+                    border.width: 1
+                    border.color: "#2B435E"
+                }
+            }
+
+            Button {
+                implicitHeight: 26
+                text: jarvisBridge.incognito ? "Incognito: ON" : "Incognito: OFF"
+                onClicked: jarvisBridge.toggleIncognito()
+                contentItem: Text {
+                    text: parent.text
+                    color: jarvisBridge.incognito ? "#E2D1FF" : "#A9C2D6"
+                    font.pixelSize: 11
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: jarvisBridge.incognito ? "#2C1E4A" : "#121E2D"
+                    border.width: 1
+                    border.color: jarvisBridge.incognito ? "#B388FF" : "#2B435E"
+                }
+            }
+        }
+
+        // Hybrid recall search bar
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            TextField {
+                id: searchField
+                Layout.fillWidth: true
+                implicitHeight: 32
+                placeholderText: "Search memory (English / தமிழ் / Tanglish)..."
+                placeholderTextColor: "#637E96"
+                color: "#EAF6FC"
+                font.family: jarvisBridge.tamilFont
+                font.pixelSize: 12
+                selectByMouse: true
+                leftPadding: 10
+                rightPadding: 10
+                background: Rectangle {
+                    radius: 8
+                    color: "#C00D1522"
+                    border.width: 1
+                    border.color: parent.activeFocus ? "#00E5FF" : "#24384E"
+                }
+                onAccepted: jarvisBridge.refreshMemory(text)
+            }
+
+            Button {
+                implicitWidth: 64
+                implicitHeight: 32
+                text: "Search"
+                onClicked: jarvisBridge.refreshMemory(searchField.text)
+                contentItem: Text {
+                    text: parent.text
+                    color: "#04161F"
+                    font.pixelSize: 11
+                    font.bold: true
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: parent.hovered ? "#33EEFF" : "#00E5FF"
+                }
+            }
+
+            Button {
+                implicitWidth: 52
+                implicitHeight: 32
+                text: "All"
+                onClicked: {
+                    searchField.text = ""
+                    jarvisBridge.refreshMemory("")
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: "#B4D4E6"
+                    font.pixelSize: 11
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 8
+                    color: parent.hovered ? "#1D3044" : "#121E2D"
+                    border.width: 1
+                    border.color: "#27415C"
+                }
+            }
+        }
+
+        // Collapsible Add / Update Fact card
+        Rectangle {
+            Layout.fillWidth: true
+            visible: memRoot.showEditor
+            implicitHeight: editorCol.implicitHeight + 16
+            radius: 10
+            color: "#D00D1726"
+            border.width: 1
+            border.color: "#00B8D4"
+
+            ColumnLayout {
+                id: editorCol
+                anchors.fill: parent
+                anchors.margins: 8
+                spacing: 6
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Text {
+                        text: "Category:"
+                        color: "#8DB5CE"
+                        font.pixelSize: 10
+                    }
+                    Repeater {
+                        model: memRoot.categoryOptions
+                        delegate: Button {
+                            required property string modelData
+                            implicitHeight: 22
+                            text: modelData
+                            onClicked: memRoot.selectedCategory = modelData
+                            contentItem: Text {
+                                text: parent.text
+                                color: memRoot.selectedCategory === modelData ? "#04161F" : "#BDD6E8"
+                                font.pixelSize: 10
+                                font.bold: memRoot.selectedCategory === modelData
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 5
+                                color: memRoot.selectedCategory === modelData ? "#00E5FF" : "#152334"
+                                border.width: 1
+                                border.color: "#29425D"
+                            }
+                        }
+                    }
+                }
+
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: 6
+
+                    TextField {
+                        id: factKeyField
+                        Layout.preferredWidth: 140
+                        implicitHeight: 30
+                        placeholderText: "Key (e.g. favorite_drink)"
+                        placeholderTextColor: "#637E96"
+                        color: "#EAF6FC"
+                        font.family: jarvisBridge.tamilFont
+                        font.pixelSize: 11
+                        leftPadding: 8
+                        background: Rectangle {
+                            radius: 7
+                            color: "#09101B"
+                            border.width: 1
+                            border.color: parent.activeFocus ? "#00E5FF" : "#253A52"
+                        }
+                    }
+
+                    TextField {
+                        id: factValField
+                        Layout.fillWidth: true
+                        implicitHeight: 30
+                        placeholderText: "Value (e.g. Madras Filter Coffee)"
+                        placeholderTextColor: "#637E96"
+                        color: "#EAF6FC"
+                        font.family: jarvisBridge.tamilFont
+                        font.pixelSize: 11
+                        leftPadding: 8
+                        background: Rectangle {
+                            radius: 7
+                            color: "#09101B"
+                            border.width: 1
+                            border.color: parent.activeFocus ? "#00E5FF" : "#253A52"
+                        }
+                    }
+
+                    Button {
+                        implicitWidth: 58
+                        implicitHeight: 30
+                        text: "Save"
+                        onClicked: {
+                            jarvisBridge.saveMemoryFact(
+                                memRoot.selectedCategory,
+                                factKeyField.text,
+                                factValField.text
+                            )
+                            factKeyField.text = ""
+                            factValField.text = ""
+                            memRoot.showEditor = false
+                        }
+                        contentItem: Text {
+                            text: parent.text
+                            color: "#041F14"
+                            font.pixelSize: 11
+                            font.bold: true
+                            horizontalAlignment: Text.AlignHCenter
+                            verticalAlignment: Text.AlignVCenter
+                        }
+                        background: Rectangle {
+                            radius: 7
+                            color: parent.hovered ? "#33F296" : "#00E676"
+                        }
+                    }
+                }
+            }
+        }
+
+        // Scrollable memory items list
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            radius: 12
+            color: "#800B111C"
+            border.width: 1
+            border.color: "#223247"
+
+            Text {
+                anchors.centerIn: parent
+                visible: memList.count === 0
+                text: "No stored memories found for this view."
+                color: "#6C88A0"
+                font.family: jarvisBridge.tamilFont
+                font.pixelSize: 12
+            }
+
+            ListView {
+                id: memList
+                anchors.fill: parent
+                anchors.margins: 8
+                clip: true
+                spacing: 7
+                model: memoryModel
+
+                ScrollBar.vertical: ScrollBar {
+                    policy: ScrollBar.AsNeeded
+                }
+
+                delegate: Rectangle {
+                    id: memRow
+                    required property int recordId
+                    required property string kind
+                    required property string category
+                    required property string title
+                    required property string content
+                    required property real score
+                    required property real confidence
+                    required property string source
+                    required property string timestamp
+
+                    width: memList.width - 6
+                    implicitHeight: memCol.implicitHeight + 14
+                    radius: 9
+                    color: "#C8101826"
+                    border.width: 1
+                    border.color: memRow.kind === "profile" ? "#1E4B64" : "#2D3C56"
+
+                    ColumnLayout {
+                        id: memCol
+                        anchors.fill: parent
+                        anchors.margins: 8
+                        spacing: 4
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Rectangle {
+                                radius: 5
+                                color: memRow.kind === "profile"
+                                       ? "#103247"
+                                       : (memRow.kind === "episode" ? "#292140" : "#1C2938")
+                                implicitWidth: kindTxt.implicitWidth + 10
+                                implicitHeight: 18
+
+                                Text {
+                                    id: kindTxt
+                                    anchors.centerIn: parent
+                                    text: memRow.kind.toUpperCase()
+                                    color: memRow.kind === "profile" ? "#5CE1E6" : "#C6B2FF"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                            }
+
+                            Text {
+                                text: memRow.category
+                                color: "#80A6C2"
+                                font.pixelSize: 10
+                            }
+
+                            Rectangle {
+                                visible: memRow.score > 0
+                                radius: 4
+                                color: "#133529"
+                                implicitWidth: scoreTxt.implicitWidth + 8
+                                implicitHeight: 16
+                                Text {
+                                    id: scoreTxt
+                                    anchors.centerIn: parent
+                                    text: "RRF " + memRow.score.toFixed(4)
+                                    color: "#7CFFC4"
+                                    font.pixelSize: 9
+                                }
+                            }
+
+                            Item { Layout.fillWidth: true }
+
+                            Button {
+                                visible: memRow.kind === "profile"
+                                implicitWidth: 40
+                                implicitHeight: 20
+                                text: "Edit"
+                                onClicked: {
+                                    if (memRoot.categoryOptions.indexOf(memRow.category) >= 0) {
+                                        memRoot.selectedCategory = memRow.category
+                                    } else {
+                                        memRoot.selectedCategory = "general"
+                                    }
+                                    factKeyField.text = memRow.title
+                                    factValField.text = memRow.content
+                                    memRoot.showEditor = true
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#8ADAF0"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 5
+                                    color: parent.hovered ? "#1E334A" : "#132030"
+                                }
+                            }
+
+                            Button {
+                                implicitWidth: 46
+                                implicitHeight: 20
+                                text: "Delete"
+                                onClicked: jarvisBridge.deleteMemoryItem(memRow.kind, memRow.recordId)
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#FF9AA2"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 5
+                                    color: parent.hovered ? "#481C24" : "#28131A"
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: memRow.title
+                            color: "#EAF5FB"
+                            font.family: jarvisBridge.tamilFont
+                            font.pixelSize: 12
+                            font.bold: true
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: memRow.content
+                            color: "#B9CEDF"
+                            font.family: jarvisBridge.tamilFont
+                            font.pixelSize: 12
+                            wrapMode: Text.Wrap
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

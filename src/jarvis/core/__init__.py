@@ -1,0 +1,51 @@
+"""Core orchestration primitives: typed events and async EventBus."""
+
+from jarvis.core.event_bus import EventBus, Subscription
+from jarvis.core.events import (
+    AssistantState,
+    AssistantStateChangedEvent,
+    AudioLevelEvent,
+    BaseEvent,
+    ConfirmationRequiredEvent,
+    ConfirmationResponseEvent,
+    InterruptPlaybackEvent,
+    MemoryUpdatedEvent,
+    ReminderTriggeredEvent,
+    ScreenVisionStatusEvent,
+    SpeechEndEvent,
+    SpeechStartEvent,
+    SystemAlertEvent,
+    SystemShutdownEvent,
+    SystemStartedEvent,
+    ToolCallRequestedEvent,
+    ToolResultEvent,
+    TranscriptEvent,
+    WakeWordDetectedEvent,
+)
+from jarvis.core.state_machine import AssistantStateMachine, InvalidStateTransitionError
+
+__all__ = [
+    "AssistantState",
+    "AssistantStateChangedEvent",
+    "AssistantStateMachine",
+    "AudioLevelEvent",
+    "BaseEvent",
+    "ConfirmationRequiredEvent",
+    "ConfirmationResponseEvent",
+    "EventBus",
+    "InterruptPlaybackEvent",
+    "InvalidStateTransitionError",
+    "MemoryUpdatedEvent",
+    "ReminderTriggeredEvent",
+    "ScreenVisionStatusEvent",
+    "SpeechEndEvent",
+    "SpeechStartEvent",
+    "Subscription",
+    "SystemAlertEvent",
+    "SystemShutdownEvent",
+    "SystemStartedEvent",
+    "ToolCallRequestedEvent",
+    "ToolResultEvent",
+    "TranscriptEvent",
+    "WakeWordDetectedEvent",
+]

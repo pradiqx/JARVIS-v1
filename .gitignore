@@ -1,0 +1,24 @@
+# Virtual environments & caches
+.venv/
+.cache/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# Secrets & local config overrides
+.env
+.env.*
+!.env.example
+data/mcp_servers.json
+
+# Runtime state, databases & logs
+data/
+*.db
+*.db-wal
+*.db-shm
+*.log

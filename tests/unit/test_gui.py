@@ -1,0 +1,426 @@
+"""Unit and offscreen QML verification tests for Inch 11 PySide6 HUD & Floating Orb."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from typing import Any
+
+import pytest
+from PySide6 import QtCore, QtWidgets
+from tests.integration.test_state_machine_and_session import (
+    _ControllableCapture,
+    _FakePlayback,
+    _LifecycleEngine,
+    _StubVAD,
+    _StubWake,
+)
+
+from jarvis.brain.base import TurnMetrics
+from jarvis.brain.session_manager import SessionManager
+from jarvis.config.settings import load_settings
+from jarvis.core import (
+    AssistantState,
+    AssistantStateChangedEvent,
+    AudioLevelEvent,
+    EventBus,
+    ScreenVisionStatusEvent,
+    ToolCallRequestedEvent,
+    ToolResultEvent,
+    TranscriptEvent,
+)
+from jarvis.gui import (
+    JarvisBridge,
+    JarvisGuiApp,
+    TranscriptListModel,
+    build_orb_icon,
+    create_qml_engine,
+    parse_hotkey,
+)
+from jarvis.gui.hotkeys import MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN
+
+
+def _get_offscreen_qt_app() -> QtWidgets.QApplication:
+    existing = QtWidgets.QApplication.instance()
+    if isinstance(existing, QtWidgets.QApplication):
+        return existing
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    app = QtWidgets.QApplication(["jarvis-test"])
+    app.setQuitOnLastWindowClosed(False)
+    return app
+
+
+def test_parse_hotkey_and_validation() -> None:
+    mods, vk = parse_hotkey("Ctrl+Shift+J")
+    assert mods == (MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT)
+    assert vk == ord("J")
+
+    mods2, vk2 = parse_hotkey("Win+Alt+Space")
+    assert mods2 == (MOD_WIN | MOD_ALT | MOD_NOREPEAT)
+    assert vk2 == 0x20
+
+    mods3, vk3 = parse_hotkey("Ctrl+F12")
+    assert mods3 == (MOD_CONTROL | MOD_NOREPEAT)
+    assert vk3 == 0x7B
+
+    for bad in ("", "J", "Ctrl+Shift", "Ctrl+UnknownKey", "Ctrl+A+B"):
+        with pytest.raises(ValueError):
+            parse_hotkey(bad)
+
+
+def test_transcript_list_model_streaming_tamil_and_overflow() -> None:
+    _get_offscreen_qt_app()
+    model = TranscriptListModel(max_entries=10)
+
+    model.add_transcript(speaker="jarvis", text="வணக்கம் ", language="ta-IN", is_final=False)
+    model.add_transcript(speaker="jarvis", text="Sir!", language="ta-IN", is_final=False)
+    assert model.count == 1
+    assert model.entries()[0].text == "வணக்கம் Sir!"
+    assert model.entries()[0].is_final is False
+
+    model.add_transcript(
+        speaker="jarvis",
+        text="வணக்கம் Sir! Epdi irukkeenga?",
+        language="ta-IN",
+        is_final=True,
+    )
+    assert model.count == 1
+    assert model.entries()[0].text == "வணக்கம் Sir! Epdi irukkeenga?"
+    assert model.entries()[0].is_final is True
+    assert model.entries()[0].language == "ta-IN"
+
+    model.add_system_note(
+        speaker="tool", text="Running get_current_time...", kind="tool", meta="SAFE"
+    )
+    assert model.count == 2
+
+    # Trigger overflow trimming (>10 items) while preserving streaming index invariants
+    model.add_transcript(speaker="user", text="Streaming...", is_final=False)
+    for i in range(10):
+        model.add_system_note(speaker="system", text=f"Note {i}", kind="alert", meta="INFO")
+    assert model.count == 10
+
+
+async def test_jarvis_bridge_events_confirmation_and_commands(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qt_app = _get_offscreen_qt_app()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.memory.enable_embeddings = False
+
+    bus = EventBus()
+    engine = _LifecycleEngine()
+    mgr = SessionManager(
+        settings=settings,
+        event_bus=bus,
+        engine=engine,
+        capture=_ControllableCapture(),  # type: ignore[arg-type]
+        playback=_FakePlayback(),  # type: ignore[arg-type]
+        vad=_StubVAD(tmp_path),
+        wake_detector=_StubWake(tmp_path),
+        text_only=True,
+    )
+    await mgr.start(start_sleeping=False)
+
+    loop = asyncio.get_running_loop()
+    bridge = JarvisBridge(settings)
+    bridge.attach(event_bus=bus, session_manager=mgr, loop=loop)
+
+    assert bridge.expanded is False
+    assert bridge.stateName == "listening"
+
+    # Simulate telemetry & bilingual transcript events
+    await bus.publish(AudioLevelEvent(rms=0.72, direction="output"))
+    await bus.publish(
+        AssistantStateChangedEvent(
+            previous=AssistantState.LISTENING,
+            current=AssistantState.THINKING_SPEAKING,
+            reason="audio_out",
+        )
+    )
+    await bus.publish(
+        TranscriptEvent(speaker="user", text="வணக்கம் JARVIS", language="ta-IN", is_final=True)
+    )
+    await bus.publish(ScreenVisionStatusEvent(enabled=True, streaming=True, target="primary"))
+    await bus.publish(ToolCallRequestedEvent(call_id="c1", tool_name="get_time", risk_tier="safe"))
+    await bus.publish(
+        ToolResultEvent(call_id="c1", tool_name="get_time", success=True, summary="ok")
+    )
+    bridge.notify_turn_metrics(
+        TurnMetrics(
+            turn_index=1,
+            ttfa_ms=215.4,
+            user_transcript="hi",
+            jarvis_transcript="hello",
+        )
+    )
+    qt_app.processEvents()
+
+    assert bridge.stateName == "thinking_speaking"
+    assert bridge.stateLabel == "SPEAKING"
+    assert bridge.outputLevel == pytest.approx(0.72)
+    assert bridge.visionEnabled is True
+    assert bridge.ttfaMs == 215
+    assert any("வணக்கம் JARVIS" in e.text for e in bridge.transcript_model.entries())
+
+    # Pending confirmation auto-expands FloatingOrb -> MainHUD and resolves cleanly
+    confirm_task = asyncio.create_task(
+        mgr.confirmation_broker.request_confirmation("write_text_file", "Write demo.txt")
+    )
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert bridge.hasPendingConfirmation is True
+    assert bridge.pendingToolName == "write_text_file"
+    assert bridge.expanded is True
+
+    bridge.resolveConfirmation(True)
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    approved, channel = await confirm_task
+    assert (approved, channel) == (True, "gui")
+    assert bridge.hasPendingConfirmation is False
+
+    # Test quick controls & hotkey wake behavior
+    bridge.toggleMute()
+    assert mgr.muted is True
+    bridge.toggleIncognito()
+    await asyncio.sleep(0.02)
+    assert mgr.memory_manager.incognito is True
+    bridge.cycleLanguageMode()
+    await asyncio.sleep(0.02)
+    assert settings.brain.language_mode == "english"
+
+    await mgr.go_to_sleep(reason="test")
+    qt_app.processEvents()
+    assert bridge.stateName == "sleeping"
+    bridge.setExpanded(False)
+    bridge.onGlobalHotkey()
+    await asyncio.sleep(0.05)
+    qt_app.processEvents()
+    assert bridge.expanded is True
+    assert mgr.state == AssistantState.LISTENING
+
+    bridge.detach()
+    await mgr.stop()
+
+
+def test_qml_orb_and_main_hud_load_cleanly_offscreen(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    qt_app = _get_offscreen_qt_app()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    bridge = JarvisBridge(settings)
+    bridge.transcript_model.add_transcript(
+        speaker="user", text="Vanakkam, இன்னைக்கு வானிலை எப்படி இருக்கு?", language="ta-IN"
+    )
+    bridge.transcript_model.add_transcript(
+        speaker="jarvis", text="Vanakkam Sir! Chennai 30°C sunny.", language="ta-IN"
+    )
+
+    warnings: list[str] = []
+    engine = create_qml_engine(bridge, warnings_sink=warnings)
+    try:
+        roots = engine.rootObjects()
+        assert len(roots) == 2
+        orb_win, hud_win = roots[0], roots[1]
+
+        qt_app.processEvents()
+        assert orb_win.property("visible") is True
+        assert hud_win.property("visible") is False
+        assert orb_win.property("width") == 122
+        assert orb_win.property("height") == 132
+        assert hud_win.property("width") == 540
+        assert hud_win.property("height") == 760
+
+        # Toggle expand -> FloatingOrb hides, MainHUD becomes visible cleanly
+        bridge.setExpanded(True)
+        qt_app.processEvents()
+        assert orb_win.property("visible") is False
+        assert hud_win.property("visible") is True
+
+        # Switch across all Command Center tabs (Memory, Audit, Settings, Live) cleanly
+        for tab_name in ("memory", "audit", "settings", "live"):
+            bridge.setActiveTab(tab_name)
+            qt_app.processEvents()
+            assert bridge.activeTab == tab_name
+
+        # Vector icon generator produces non-empty QIcon
+        icon = build_orb_icon("listening", vision_enabled=True)
+        assert not icon.isNull()
+        assert warnings == []
+    finally:
+        for obj in engine.rootObjects():
+            obj.deleteLater()
+        engine.deleteLater()
+        qt_app.processEvents()
+
+
+def test_gui_app_worker_thread_lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    qt_app = _get_offscreen_qt_app()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.memory.enable_embeddings = False
+
+    class _RecordingEngine(_LifecycleEngine):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent_texts: list[str] = []
+
+        async def send_text(self, text: str) -> None:
+            self.sent_texts.append(text)
+
+    created_engines: list[_RecordingEngine] = []
+
+    def _factory(_cfg: Any, _bus: EventBus) -> _RecordingEngine:
+        eng = _RecordingEngine()
+        created_engines.append(eng)
+        return eng
+
+    gui = JarvisGuiApp(
+        settings=settings,
+        text_only=True,
+        start_sleeping=False,
+        engine_factory=_factory,
+        enable_tray=False,
+        enable_hotkey=False,
+    )
+    gui.start()
+    try:
+        assert gui.bridge is not None
+        assert gui.qml_engine is not None
+        qt_app.processEvents()
+        assert gui.bridge.stateName == "listening"
+        gui.bridge.sendText("Vanakkam from GUI test")
+        # Allow worker thread event loop a moment to process run_coroutine_threadsafe
+        QtCore.QThread.msleep(50)
+        qt_app.processEvents()
+        assert created_engines[0].sent_texts == ["Vanakkam from GUI test"]
+    finally:
+        gui.shutdown()
+        if gui.qml_engine is not None:
+            for obj in gui.qml_engine.rootObjects():
+                obj.deleteLater()
+        qt_app.processEvents()
+
+
+async def test_command_center_queue_memory_audit_and_settings(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.config import user_settings_path
+    from jarvis.security.tiers import RiskTier
+
+    qt_app = _get_offscreen_qt_app()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.memory.enable_embeddings = False
+
+    bus = EventBus()
+    engine = _LifecycleEngine()
+    mgr = SessionManager(
+        settings=settings,
+        event_bus=bus,
+        engine=engine,
+        capture=_ControllableCapture(),  # type: ignore[arg-type]
+        playback=_FakePlayback(),  # type: ignore[arg-type]
+        vad=_StubVAD(tmp_path),
+        wake_detector=_StubWake(tmp_path),
+        text_only=True,
+    )
+    await mgr.start(start_sleeping=False)
+
+    bridge = JarvisBridge(settings)
+    bridge.attach(event_bus=bus, session_manager=mgr, loop=asyncio.get_running_loop())
+
+    # 1. Queued confirmations with redacted args formatting
+    t1 = asyncio.create_task(
+        mgr.confirmation_broker.request_confirmation(
+            "write_text_file",
+            "Write file a.txt",
+            RiskTier.CONFIRM,
+            arguments={"path": "a.txt"},
+        )
+    )
+    t2 = asyncio.create_task(
+        mgr.confirmation_broker.request_confirmation(
+            "set_screen_vision",
+            "Enable screen vision",
+            RiskTier.RESTRICTED,
+            arguments={"enabled": True},
+        )
+    )
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert bridge.pendingCount == 2
+    assert bridge.pendingToolName == "write_text_file"
+    assert '"path": "a.txt"' in bridge.pendingArgumentsText
+
+    bridge.resolveConfirmation(True)
+    await asyncio.sleep(0.02)
+    qt_app.processEvents()
+    assert await t1 == (True, "gui")
+    assert bridge.pendingCount == 1
+    assert bridge.pendingToolName == "set_screen_vision"
+
+    bridge.resolveConfirmation(False)
+    await asyncio.sleep(0.02)
+    qt_app.processEvents()
+    assert await t2 == (False, "gui")
+    assert bridge.hasPendingConfirmation is False
+
+    # 2. Memory Inspector CRUD & hybrid recall
+    bridge.saveMemoryFact("personal", "home_city", "Madurai")
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert bridge.memory_model.count >= 1
+    assert any(item.title == "home_city" for item in bridge.memory_model.items())
+
+    bridge.refreshMemory("Madurai")
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert bridge.memory_model.count >= 1
+
+    fact_id = bridge.memory_model.items()[0].record_id
+    bridge.deleteMemoryItem(bridge.memory_model.items()[0].kind, fact_id)
+    await asyncio.sleep(0.03)
+    bridge.refreshMemory("")
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert all(item.title != "home_city" for item in bridge.memory_model.items())
+
+    # 3. Audit Viewer filtering & counts
+    mgr.audit_logger.record(
+        session_id="gui-test",
+        tool_name="write_text_file",
+        arguments={"path": "a.txt"},
+        risk_tier="confirm",
+        decision="allowed",
+        channel="gui",
+        outcome="ok",
+        duration_ms=5.2,
+    )
+    bridge.refreshAudit("write_text", "confirm", "allowed")
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert bridge.audit_model.count == 1
+    assert "Total: 1" in bridge.auditSummaryText
+
+    # 4. Settings apply + saveDefaults YAML roundtrip
+    bridge.applyBrainSettings("en-in-concierge-11", "tamil", "medium", "formal_butler", False)
+    bridge.applyVisionSettings("active_window", "low", 0.5, False)
+    await asyncio.sleep(0.04)
+    bridge.saveDefaults()
+    qt_app.processEvents()
+
+    saved_file = user_settings_path(settings)
+    assert saved_file.exists()
+    reloaded = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    assert reloaded.brain.voice_name == "en-in-concierge-11"
+    assert reloaded.brain.language_mode == "tamil"
+    assert reloaded.vision.default_target == "active_window"
+    assert reloaded.gui.orb_always_on_top is False
+
+    bridge.detach()
+    await mgr.stop()

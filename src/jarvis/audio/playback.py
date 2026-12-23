@@ -1,0 +1,321 @@
+"""Non-blocking 24 kHz mono PCM speaker playback with ring buffer and barge-in flush."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from collections.abc import Callable
+from typing import Any
+
+import numpy as np
+import sounddevice as sd
+
+from jarvis.audio.devices import (
+    AudioDeviceInfo,
+    negotiate_stream_format,
+    resolve_device,
+)
+from jarvis.audio.pcm import bytes_to_int16, compute_rms, resample_pcm16
+from jarvis.audio.ring_buffer import PCMByteRingBuffer
+from jarvis.config.logging_setup import get_logger
+from jarvis.config.settings import AudioConfig
+from jarvis.core.event_bus import EventBus, Subscription
+from jarvis.core.events import AudioLevelEvent, InterruptPlaybackEvent, SystemAlertEvent
+
+logger = get_logger("jarvis.audio.playback")
+
+
+class AudioPlayback:
+    """Async speaker stream consuming 24 kHz 16-bit LE mono PCM chunks."""
+
+    def __init__(
+        self,
+        config: AudioConfig,
+        event_bus: EventBus | None = None,
+        stream_factory: Callable[..., Any] | None = None,
+        device_resolver: Callable[..., tuple[AudioDeviceInfo, bool]] | None = None,
+        format_negotiator: Callable[..., tuple[int, int]] | None = None,
+    ) -> None:
+        self._config = config
+        self._event_bus = event_bus
+        self._stream_factory = stream_factory or sd.OutputStream
+        self._device_resolver = device_resolver or resolve_device
+        self._format_negotiator = format_negotiator or negotiate_stream_format
+
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stream: Any = None
+        self._device: AudioDeviceInfo | None = None
+        self._target_rate = config.output_sample_rate
+        self._hw_rate: int = config.output_sample_rate
+        self._hw_channels: int = config.channels
+        self._ring: PCMByteRingBuffer = self._build_ring_buffer(self._hw_rate)
+
+        self._running = False
+        self._recovering = False
+        self._recover_task: asyncio.Task[None] | None = None
+        self._interrupt_sub: Subscription | None = None
+        self._last_rms_emit = 0.0
+        self._was_playing = False
+        self._rms_interval = 1.0 / float(config.rms_emit_hz)
+        self._drained_event: asyncio.Event | None = None
+
+    def _build_ring_buffer(self, sample_rate: int) -> PCMByteRingBuffer:
+        bytes_per_sec = sample_rate * 2
+        capacity = max(4096, int(round(self._config.playback_buffer_seconds * bytes_per_sec)))
+        prebuffer = int(round((self._config.prebuffer_ms / 1000.0) * bytes_per_sec))
+        fade_out = int(round((self._config.fade_out_ms / 1000.0) * bytes_per_sec))
+        return PCMByteRingBuffer(
+            capacity_bytes=capacity,
+            prebuffer_bytes=prebuffer,
+            fade_out_bytes=fade_out,
+            sample_width_bytes=2,
+        )
+
+    @property
+    def is_running(self) -> bool:
+        """Return True while speaker playback stream is open."""
+        return self._running
+
+    @property
+    def device(self) -> AudioDeviceInfo | None:
+        """Currently resolved output device metadata."""
+        return self._device
+
+    @property
+    def hardware_format(self) -> tuple[int, int]:
+        """Negotiated hardware (sample_rate, channels)."""
+        return self._hw_rate, self._hw_channels
+
+    @property
+    def ring_buffer(self) -> PCMByteRingBuffer:
+        """Expose underlying ring buffer for diagnostics and testing."""
+        return self._ring
+
+    async def start(self) -> None:
+        """Resolve the output device, subscribe to barge-in interrupts, and open stream."""
+        if self._running:
+            return
+        self._loop = asyncio.get_running_loop()
+        self._drained_event = asyncio.Event()
+        self._drained_event.set()
+        self._running = True
+        if self._event_bus is not None and self._interrupt_sub is None:
+            self._interrupt_sub = self._event_bus.subscribe(
+                InterruptPlaybackEvent, self._handle_interrupt_event
+            )
+        self._open_stream()
+
+    async def switch_device(self, spec: str | int | None) -> AudioDeviceInfo | None:
+        """Switch the active speaker device live (rolling back on open failure)."""
+        prev_spec = self._config.output_device
+        self._config.output_device = spec
+        if not self._running:
+            return None
+        self._close_stream()
+        try:
+            self._open_stream()
+            return self._device
+        except Exception:
+            self._config.output_device = prev_spec
+            with contextlib.suppress(Exception):
+                self._open_stream()
+            raise
+
+    def _open_stream(self) -> None:
+        assert self._loop is not None
+        device, _fell_back = self._device_resolver(
+            self._config.output_device,
+            "output",
+            event_bus=self._event_bus,
+            loop=self._loop,
+        )
+        hw_rate, hw_channels = self._format_negotiator(
+            device,
+            self._target_rate,
+            "output",
+            preferred_channels=self._config.channels,
+        )
+        blocksize = max(1, (hw_rate * self._config.chunk_ms) // 1000)
+
+        self._device = device
+        self._hw_rate = hw_rate
+        self._hw_channels = hw_channels
+        self._ring = self._build_ring_buffer(hw_rate)
+
+        stream = self._stream_factory(
+            device=device.index,
+            samplerate=hw_rate,
+            channels=hw_channels,
+            dtype="int16",
+            blocksize=blocksize,
+            callback=self._audio_callback,
+            finished_callback=self._on_stream_finished,
+        )
+        stream.start()
+        self._stream = stream
+        logger.info(
+            "audio_playback_started",
+            device=device.name,
+            device_index=device.index,
+            hw_rate=hw_rate,
+            hw_channels=hw_channels,
+            source_rate=self._target_rate,
+        )
+
+    def enqueue(self, pcm_24khz: bytes) -> int:
+        """Resample 24 kHz mono PCM if needed and queue for playback."""
+        if not pcm_24khz:
+            return 0
+        hw_pcm = resample_pcm16(
+            pcm_24khz,
+            src_rate=self._target_rate,
+            dst_rate=self._hw_rate,
+            channels=1,
+        )
+        written = self._ring.write(hw_pcm)
+        if written > 0 and self._drained_event is not None:
+            self._drained_event.clear()
+        return written
+
+    def mark_end_of_stream(self) -> None:
+        """Signal end of current utterance so short tails below prebuffer_ms drain."""
+        self._ring.mark_end_of_stream()
+
+    def interrupt(self, reason: str = "barge_in") -> int:
+        """Immediately flush queued audio with a 5 ms fade-out tail."""
+        discarded = self._ring.flush(soft=True)
+        logger.debug("audio_playback_interrupted", reason=reason, discarded_bytes=discarded)
+        return discarded
+
+    def _handle_interrupt_event(self, event: InterruptPlaybackEvent) -> None:
+        self.interrupt(reason=event.reason)
+
+    async def drain(self) -> None:
+        """Wait until all buffered audio finishes playing (wrap in asyncio.timeout if bounded)."""
+        self.mark_end_of_stream()
+        if self._ring.available_bytes > 0 and self._drained_event is not None:
+            await self._drained_event.wait()
+        # Allow one final hardware block to finish clocking out.
+        await asyncio.sleep(max(0.02, self._config.chunk_ms / 1000.0))
+
+    def _audio_callback(
+        self,
+        outdata: np.ndarray,
+        frames: int,
+        _time_info: Any,
+        status: Any,
+    ) -> None:
+        if status and getattr(status, "output_underflow", False):
+            logger.debug("audio_output_underflow", status=str(status))
+
+        needed_bytes = frames * 2
+        chunk, _underrun = self._ring.read(needed_bytes)
+        if (
+            self._ring.available_bytes == 0
+            and self._drained_event is not None
+            and self._loop is not None
+            and not self._loop.is_closed()
+            and not self._drained_event.is_set()
+        ):
+            self._loop.call_soon_threadsafe(self._drained_event.set)
+        mono = bytes_to_int16(chunk)
+
+        if outdata.ndim == 1:
+            outdata[:] = mono
+        elif outdata.shape[1] == 1:
+            outdata[:, 0] = mono
+        else:
+            outdata[:] = mono[:, np.newaxis]
+
+        if self._event_bus is not None and self._loop is not None and not self._loop.is_closed():
+            rms = compute_rms(mono)
+            now = time.monotonic()
+            if rms > 0.0:
+                self._was_playing = True
+                if (now - self._last_rms_emit) >= self._rms_interval:
+                    self._last_rms_emit = now
+                    self._event_bus.publish_threadsafe(
+                        AudioLevelEvent(rms=rms, direction="output", source="audio.playback"),
+                        self._loop,
+                    )
+            elif self._was_playing:
+                self._was_playing = False
+                self._last_rms_emit = now
+                self._event_bus.publish_threadsafe(
+                    AudioLevelEvent(rms=0.0, direction="output", source="audio.playback"),
+                    self._loop,
+                )
+
+    def _on_stream_finished(self) -> None:
+        if not self._running or self._recovering or self._loop is None or self._loop.is_closed():
+            return
+        self._loop.call_soon_threadsafe(self._schedule_recovery)
+
+    def _schedule_recovery(self) -> None:
+        if not self._running or self._recovering or self._loop is None:
+            return
+        self._recovering = True
+        self._recover_task = self._loop.create_task(self._recover_stream())
+
+    async def _recover_stream(self) -> None:
+        try:
+            logger.warning("audio_playback_recovering", reason="stream_finished_unexpectedly")
+            self._close_stream()
+            await asyncio.sleep(0.25)
+            if not self._running:
+                return
+            self._open_stream()
+            if self._event_bus is not None and self._device is not None:
+                await self._event_bus.publish(
+                    SystemAlertEvent(
+                        level="info",
+                        message=f"Speaker stream recovered on '{self._device.name}'.",
+                        source="audio.playback",
+                    )
+                )
+        except Exception as exc:
+            logger.exception("audio_playback_recovery_failed")
+            if self._event_bus is not None:
+                await self._event_bus.publish(
+                    SystemAlertEvent(
+                        level="error",
+                        message=f"Speaker recovery failed: {exc}",
+                        source="audio.playback",
+                    )
+                )
+        finally:
+            self._recovering = False
+
+    def _close_stream(self) -> None:
+        stream = self._stream
+        self._stream = None
+        if stream is not None:
+            with contextlib.suppress(Exception):
+                stream.stop()
+            with contextlib.suppress(Exception):
+                stream.close()
+
+    async def stop(self) -> None:
+        """Stop speaker output, detach EventBus handlers, and clear buffer."""
+        self._running = False
+        if self._interrupt_sub is not None:
+            self._interrupt_sub.unsubscribe()
+            self._interrupt_sub = None
+        if self._recover_task is not None:
+            self._recover_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._recover_task
+            self._recover_task = None
+        self._close_stream()
+        self._ring.flush(soft=False)
+        if self._drained_event is not None:
+            self._drained_event.set()
+        logger.info("audio_playback_stopped")
+
+    async def __aenter__(self) -> AudioPlayback:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *_exc: object) -> None:
+        await self.stop()
