@@ -1,0 +1,25 @@
+{
+  "id": "example_hello",
+  "name": "Example Hello Plugin",
+  "version": "0.1.0",
+  "description": "Reference template local Python plugin demonstrating @jarvis_tool and BaseTool subclassing with bilingual greetings.",
+  "author": "JARVIS",
+  "entrypoint": "plugin.py:register_tools",
+  "requested_tier": "safe",
+  "permissions": [
+    "plugin_data_dir"
+  ],
+  "tools": [
+    {
+      "name": "hello_plugin_greet",
+      "description": "Generate a bilingual English, Tamil, or Tanglish greeting from the example plugin.",
+      "requested_tier": "safe"
+    },
+    {
+      "name": "example_plugin_info",
+      "description": "Return example_hello plugin metadata and greeting invocation counter.",
+      "requested_tier": "safe"
+    }
+  ],
+  "min_jarvis_version": "0.1.0"
+}

@@ -53,6 +53,8 @@ def create_qml_engine(
     ctx.setContextProperty("transcriptModel", bridge.transcript_model)
     ctx.setContextProperty("memoryModel", bridge.memory_model)
     ctx.setContextProperty("auditModel", bridge.audit_model)
+    ctx.setContextProperty("pluginModel", bridge.plugin_model)
+    ctx.setContextProperty("mcpModel", bridge.mcp_model)
 
     for qml_name in ("FloatingOrb.qml", "MainHUD.qml"):
         qml_path = root_dir / qml_name
@@ -79,6 +81,7 @@ class JarvisGuiApp:
         half_duplex: bool = False,
         text_only: bool = False,
         start_sleeping: bool | None = None,
+        start_offline: bool = False,
         enable_vision: bool = False,
         echo_guard_mode: EchoGuardMode | None = None,
         engine_factory: EngineFactory | None = None,
@@ -93,6 +96,7 @@ class JarvisGuiApp:
 
         self._text_only = text_only
         self._start_sleeping = start_sleeping
+        self._start_offline = start_offline
         self._enable_vision = enable_vision
         self._engine_factory = engine_factory or (
             lambda cfg, bus: GeminiLiveEngine(cfg, event_bus=bus)
@@ -154,6 +158,7 @@ class JarvisGuiApp:
             engine=engine,
             capture=capture,
             playback=playback,
+            start_offline=self._start_offline,
             text_only=self._text_only,
             metrics_callback=self._bridge.notify_turn_metrics,
         )
@@ -270,6 +275,7 @@ def run_gui_app(
     half_duplex: bool = False,
     text_only: bool = False,
     start_sleeping: bool | None = None,
+    start_offline: bool = False,
     enable_vision: bool = False,
     echo_guard_mode: EchoGuardMode | None = None,
 ) -> int:
@@ -279,6 +285,7 @@ def run_gui_app(
         half_duplex=half_duplex,
         text_only=text_only,
         start_sleeping=start_sleeping,
+        start_offline=start_offline,
         enable_vision=enable_vision,
         echo_guard_mode=echo_guard_mode,
     )

@@ -170,6 +170,75 @@ class VisionConfig(BaseModel):
     )
 
 
+class PluginsConfig(BaseModel):
+    """Local Python plugin discovery, default trust ceiling, and state persistence."""
+
+    plugins_dir: str = "plugins"
+    state_filename: str = "plugins_state.json"
+    default_risk_tier: Literal["confirm", "restricted"] = "confirm"
+    auto_load_enabled_on_startup: bool = True
+
+
+class MCPConfig(BaseModel):
+    """Dynamic MCP client connection, timeout, and registry persistence settings."""
+
+    config_filename: str = "mcp_servers.json"
+    connect_timeout_seconds: float = Field(default=15.0, ge=2.0, le=60.0)
+    tool_timeout_seconds: float = Field(default=30.0, ge=2.0, le=120.0)
+    auto_connect_on_startup: bool = True
+
+
+_DEFAULT_OFFLINE_TOOLS: list[str] = [
+    "enter_sleep_mode",
+    "get_current_time",
+    "get_system_status",
+    "audio_volume",
+    "screen_brightness",
+    "power_control",
+    "open_app",
+    "list_running_apps",
+    "focus_app",
+    "close_app",
+    "set_timer",
+    "set_alarm",
+    "add_reminder",
+    "manage_alerts",
+    "manage_notes_tasks",
+    "search_files",
+    "list_directory",
+    "read_text_file",
+    "write_text_file",
+    "move_copy_file",
+    "delete_file",
+    "organize_folder",
+    "clipboard",
+    "run_powershell",
+    "get_ui_info",
+    "recall_memory",
+    "remember_fact",
+    "forget_memory",
+    "set_incognito_mode",
+]
+
+
+class OfflineConfig(BaseModel):
+    """Local Ollama + SAPI5/optional faster-whisper offline fallback settings."""
+
+    enabled: bool = True
+    ollama_base_url: str = "http://127.0.0.1:11434"
+    ollama_model: str = "qwen2.5:3b"
+    request_timeout_seconds: float = Field(default=90.0, ge=5.0, le=180.0)
+    cloud_reconnect_probe_seconds: float = Field(default=45.0, ge=10.0, le=300.0)
+    stt_backend: Literal["auto", "faster_whisper", "sapi5", "none"] = "auto"
+    whisper_model_size: str = "base"
+    tts_backend: Literal["auto", "sapi5", "none"] = "auto"
+    tts_english_voice: str = "Microsoft David Desktop"
+    tts_tamil_voice: str = "Microsoft Valluvar"
+    max_history_turns: int = Field(default=12, ge=2, le=40)
+    max_tool_rounds: int = Field(default=4, ge=1, le=8)
+    local_tool_allowlist: list[str] = Field(default_factory=lambda: list(_DEFAULT_OFFLINE_TOOLS))
+
+
 class JarvisSettings(BaseSettings):
     """Unified settings combining environment secrets and YAML configuration."""
 
@@ -207,6 +276,9 @@ class JarvisSettings(BaseSettings):
     gui: GUIConfig = Field(default_factory=GUIConfig)
     tools: ToolsConfig = Field(default_factory=ToolsConfig)
     vision: VisionConfig = Field(default_factory=VisionConfig)
+    plugins: PluginsConfig = Field(default_factory=PluginsConfig)
+    mcp: MCPConfig = Field(default_factory=MCPConfig)
+    offline: OfflineConfig = Field(default_factory=OfflineConfig)
     security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
 
     @property
@@ -233,6 +305,21 @@ class JarvisSettings(BaseSettings):
     def db_path(self) -> Path:
         """Resolved SQLite memory database path."""
         return self.data_path / self.memory.db_filename
+
+    @property
+    def plugins_path(self) -> Path:
+        """Resolved local plugins directory anchored under jarvis_home."""
+        return self._resolve_under_home(self.plugins.plugins_dir)
+
+    @property
+    def plugins_state_path(self) -> Path:
+        """Resolved JSON path storing per-plugin enablement and tier overrides."""
+        return self.data_path / self.plugins.state_filename
+
+    @property
+    def mcp_config_path(self) -> Path:
+        """Resolved JSON path storing dynamic MCP server definitions."""
+        return self.data_path / self.mcp.config_filename
 
     @property
     def has_gemini_api_key(self) -> bool:

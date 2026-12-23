@@ -3,6 +3,9 @@
 from jarvis.config.logging_setup import configure_logging, get_logger, redact_text
 from jarvis.config.settings import (
     JarvisSettings,
+    MCPConfig,
+    OfflineConfig,
+    PluginsConfig,
     load_settings,
     save_user_settings,
     user_settings_path,
@@ -10,6 +13,9 @@ from jarvis.config.settings import (
 
 __all__ = [
     "JarvisSettings",
+    "MCPConfig",
+    "OfflineConfig",
+    "PluginsConfig",
     "configure_logging",
     "get_logger",
     "load_settings",

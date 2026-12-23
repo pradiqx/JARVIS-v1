@@ -157,3 +157,32 @@ class ScreenVisionStatusEvent(BaseEvent):
     streaming: bool
     target: str = "primary"
     reason: str = ""
+
+
+class PluginsUpdatedEvent(BaseEvent):
+    """Emitted when local plugins are scanned, toggled, re-tiered, or reloaded."""
+
+    operation: Literal["scan", "enable", "disable", "reload", "tier_change"]
+    plugin_id: str | None = None
+    loaded_count: int = 0
+    error: str | None = None
+
+
+class MCPUpdatedEvent(BaseEvent):
+    """Emitted when dynamic MCP server connections or configurations change."""
+
+    operation: Literal[
+        "scan",
+        "add",
+        "update",
+        "remove",
+        "enable",
+        "disable",
+        "reconnect",
+        "tier_change",
+        "error",
+    ]
+    server_id: str | None = None
+    connected_count: int = 0
+    tool_count: int = 0
+    error: str | None = None

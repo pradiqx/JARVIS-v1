@@ -15,7 +15,7 @@ _STATE_COLORS: dict[str, str] = {
     "waking": "#26FFE6",
     "warm_standby": "#4FC3F7",
     "sleeping": "#607D8B",
-    "offline_mode": "#607D8B",
+    "offline_mode": "#BA68C8",
     "error": "#FF5252",
 }
 
@@ -102,6 +102,9 @@ class TrayManager(QtCore.QObject):
         self._act_incognito = menu.addAction("Incognito Mode: OFF")
         self._act_incognito.triggered.connect(bridge.toggleIncognito)
 
+        self._act_offline = menu.addAction("Switch to Offline Mode")
+        self._act_offline.triggered.connect(bridge.toggleOfflineMode)
+
         menu.addSeparator()
 
         self._act_quit = menu.addAction("Quit JARVIS")
@@ -155,3 +158,6 @@ class TrayManager(QtCore.QObject):
         self._act_mute.setText("Unmute Mic" if b.muted else "Mute Mic")
         self._act_vision.setText(f"Screen Vision: {vis_txt}")
         self._act_incognito.setText(f"Incognito Mode: {incog_txt}")
+        self._act_offline.setText(
+            "Switch to Online Mode" if b.isOffline else "Switch to Offline Mode"
+        )

@@ -8,7 +8,7 @@ import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from google.genai import types
@@ -23,6 +23,7 @@ from jarvis.audio import (
     generate_tone_pcm16,
 )
 from jarvis.brain.base import SessionEngine, ToolCallPayload, TurnMetrics
+from jarvis.brain.offline_fallback import OfflineFallbackEngine
 from jarvis.brain.prompts import build_system_instruction
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
@@ -40,7 +41,9 @@ from jarvis.core.events import (
     WakeWordDetectedEvent,
 )
 from jarvis.core.state_machine import AssistantStateMachine
+from jarvis.mcp_client import MCPClientManager
 from jarvis.memory.memory_manager import MemoryManager
+from jarvis.plugins import PluginLifecycleManager
 from jarvis.security import AuditLogger, ConfirmationBroker, SecurityPolicyEngine
 from jarvis.tools import ToolExecutor, ToolRegistry
 from jarvis.tools.builtin import (
@@ -94,6 +97,42 @@ def build_enter_sleep_tool() -> types.Tool:
     return types.Tool(function_declarations=[decl])
 
 
+def _is_network_or_auth_outage(exc: Exception) -> bool:
+    if isinstance(exc, (OSError, TimeoutError, ConnectionError)):
+        return True
+    err_lower = str(exc).lower()
+    markers = (
+        "gemini_api_key is missing",
+        "api key not valid",
+        "network",
+        "getaddrinfo",
+        "name resolution",
+        "dns",
+        "unreachable",
+        "connection refused",
+        "connection reset",
+        "timed out",
+        "connect failed",
+        "cannot connect",
+        "clientconnectorerror",
+    )
+    return any(marker in err_lower for marker in markers)
+
+
+async def _default_cloud_probe() -> bool:
+    try:
+        async with asyncio.timeout(2.5):
+            _reader, writer = await asyncio.open_connection(
+                "generativelanguage.googleapis.com", 443
+            )
+        writer.close()
+        with contextlib.suppress(Exception):
+            await writer.wait_closed()
+        return True
+    except Exception:
+        return False
+
+
 class SessionManager:
     """Coordinates audio lifecycle, EchoGuard, security-gated tools, and Live resumption."""
 
@@ -117,6 +156,11 @@ class SessionManager:
         memory_manager: MemoryManager | None = None,
         screen_capture_backend: ScreenCaptureBackend | None = None,
         screen_vision_controller: ScreenVisionController | None = None,
+        plugin_manager: PluginLifecycleManager | None = None,
+        mcp_manager: MCPClientManager | None = None,
+        offline_engine: SessionEngine | None = None,
+        cloud_probe_fn: Callable[[], Awaitable[bool]] | None = None,
+        start_offline: bool = False,
         toast_notifier: Callable[[str, str], None] | None = None,
         text_only: bool = False,
         watchdog_interval_s: float = 1.0,
@@ -124,7 +168,14 @@ class SessionManager:
     ) -> None:
         self._settings = settings
         self._bus = event_bus
-        self._engine = engine
+        self._cloud_engine: SessionEngine = engine
+        self._offline_engine: SessionEngine = offline_engine or OfflineFallbackEngine(
+            settings, event_bus=event_bus
+        )
+        self._engine: SessionEngine = self._cloud_engine
+        self._cloud_probe_fn = cloud_probe_fn or _default_cloud_probe
+        self._offline_pinned = bool(start_offline)
+        self._last_probe_ts = time.monotonic()
         self._capture = capture
         self._playback = playback
         self._text_only = text_only
@@ -170,6 +221,20 @@ class SessionManager:
             )
         self._toast_notifier = toast_notifier or _default_windows_toast
         self._register_default_tools()
+        self._plugin_manager = plugin_manager or PluginLifecycleManager(
+            settings=settings,
+            registry=self._tool_registry,
+            event_bus=event_bus,
+            on_tools_changed=self.refresh_tools,
+        )
+        self._plugin_manager.set_on_tools_changed(self.refresh_tools)
+        self._mcp_manager = mcp_manager or MCPClientManager(
+            settings=settings,
+            registry=self._tool_registry,
+            event_bus=event_bus,
+            on_tools_changed=self.refresh_tools,
+        )
+        self._mcp_manager.set_on_tools_changed(self.refresh_tools)
 
         self._confirmation_broker = confirmation_broker or ConfirmationBroker(
             event_bus=event_bus,
@@ -279,6 +344,31 @@ class SessionManager:
         return self._vision_controller
 
     @property
+    def plugin_manager(self) -> PluginLifecycleManager:
+        """Expose local Python plugin lifecycle manager."""
+        return self._plugin_manager
+
+    @property
+    def mcp_manager(self) -> MCPClientManager:
+        """Expose dynamic MCP client connection manager."""
+        return self._mcp_manager
+
+    @property
+    def active_engine(self) -> SessionEngine:
+        """Return currently active brain engine (Gemini Live or OfflineFallbackEngine)."""
+        return self._engine
+
+    @property
+    def is_offline(self) -> bool:
+        """Return True when operating in local OFFLINE_MODE."""
+        return self._state_machine.state == AssistantState.OFFLINE_MODE
+
+    @property
+    def offline_pinned(self) -> bool:
+        """Return True when offline mode was manually pinned via --offline or /offline."""
+        return self._offline_pinned
+
+    @property
     def muted(self) -> bool:
         """Return True when mic processing is muted."""
         return self._muted
@@ -308,10 +398,41 @@ class SessionManager:
             include_google_search=self._settings.brain.enable_google_search
         )
 
+    def current_offline_tools(self) -> list[dict[str, Any]]:
+        """Return curated offline-safe tool schemas (+ loaded local plugins) for Ollama."""
+        allowed = set(self._settings.offline.local_tool_allowlist)
+        for rec in self._plugin_manager.list_plugins():
+            if rec.status == "loaded":
+                allowed.update(t["name"] for t in rec.tools if t.get("name"))
+        return self._tool_registry.build_ollama_tools(allowed_names=allowed)
+
+    def _bind_engine_callbacks(self, target_engine: SessionEngine) -> None:
+        target_engine.set_audio_callback(self._on_audio_chunk)
+        target_engine.set_turn_metrics_callback(self._on_turn_metrics)
+        target_engine.set_tool_call_callback(self._on_tool_calls)
+        target_engine.set_session_resumption_callback(self._on_resumption_update)
+        target_engine.set_go_away_callback(self._on_go_away)
+        target_engine.set_disconnect_callback(self._on_unexpected_disconnect)
+
     async def refresh_tools(self) -> None:
-        """Hot-reload ToolRegistry declarations into the active Gemini Live session."""
-        if self._engine.is_connected:
+        """Hot-reload ToolRegistry declarations into active online or offline engine."""
+        if not self._engine.is_connected:
+            return
+        if self._state_machine.state == AssistantState.OFFLINE_MODE:
+            await self._engine.update_context(tools=self.current_offline_tools())
+            return
+        try:
             await self._engine.update_context(tools=self.current_tools())
+        except Exception as exc:
+            logger.warning("live_tool_context_update_fallback", error=str(exc))
+            await self._bus.publish(
+                SystemAlertEvent(
+                    level="warning",
+                    message="Live tool update fell back to seamless session reconnect.",
+                    source="brain.session_manager",
+                )
+            )
+            await self.reconnect_with_updated_config()
 
     def _play_chime(self, freq1: float, freq2: float, holdoff: float = 0.65) -> None:
         self._echo_guard.notify_output_audio(duration_holdoff=holdoff)
@@ -345,16 +466,23 @@ class SessionManager:
             self._bus.subscribe(SpeechEndEvent, self._on_speech_end),
             self._bus.subscribe(ConfirmationRequiredEvent, self._on_confirmation_required),
         ]
-        self._engine.set_audio_callback(self._on_audio_chunk)
-        self._engine.set_turn_metrics_callback(self._on_turn_metrics)
-        self._engine.set_tool_call_callback(self._on_tool_calls)
-        self._engine.set_session_resumption_callback(self._on_resumption_update)
-        self._engine.set_go_away_callback(self._on_go_away)
-        self._engine.set_disconnect_callback(self._on_unexpected_disconnect)
+        self._bind_engine_callbacks(self._cloud_engine)
+        if self._offline_engine is not self._cloud_engine:
+            self._bind_engine_callbacks(self._offline_engine)
 
         await self._playback.start()
         if not self._text_only:
             await self._capture.start()
+
+        if self._settings.plugins.auto_load_enabled_on_startup:
+            await self._plugin_manager.startup_load()
+        else:
+            await self._plugin_manager.scan()
+
+        if self._settings.mcp.auto_connect_on_startup:
+            await self._mcp_manager.startup_connect()
+        else:
+            await self._mcp_manager.scan()
 
         should_sleep = (
             self._settings.lifecycle.start_sleeping if start_sleeping is None else start_sleeping
@@ -362,6 +490,8 @@ class SessionManager:
         if should_sleep:
             self._wake.ensure_loaded()
             await self._state_machine.transition(AssistantState.SLEEPING, reason="startup")
+        elif self._offline_pinned:
+            await self.enter_offline_mode(reason="startup_offline", pinned=True)
         else:
             await self.wake_up(reason="startup", chime=False)
 
@@ -393,7 +523,10 @@ class SessionManager:
         self._audio_task = None
 
         await self._safe_disable_vision(reason="shutdown")
-        await self._engine.disconnect()
+        await self._cloud_engine.disconnect()
+        if self._offline_engine is not self._cloud_engine:
+            await self._offline_engine.disconnect()
+        await self._mcp_manager.disconnect_all()
         await self._safe_consolidate_memory()
         if not self._text_only:
             await self._capture.stop()
@@ -491,7 +624,10 @@ class SessionManager:
         lowered = event.text.lower()
         if (
             not self._pending_sleep
-            and self._state_machine.is_awake
+            and (
+                self._state_machine.is_awake
+                or self._state_machine.state == AssistantState.OFFLINE_MODE
+            )
             and any(phrase.lower() in lowered for phrase in self._settings.lifecycle.sleep_phrases)
         ):
             self._schedule_sleep_after_turn(reason="sleep_phrase_fallback", delay_fallback=2.5)
@@ -548,13 +684,19 @@ class SessionManager:
             logger.debug("state_transition_skipped", target=target.value, error=str(exc))
 
     async def wake_up(self, reason: str = "wake", chime: bool = True) -> None:
-        """Connect gemini-4-live and enter LISTENING from SLEEPING or WARM_STANDBY."""
+        """Connect gemini-4-live (or OfflineFallbackEngine when pinned/outage)."""
         async with self._lifecycle_lock:
+            if self._offline_pinned:
+                await self._enter_offline_unlocked(reason=reason, pinned=True, chime=chime)
+                return
             if self._state_machine.state in {
                 AssistantState.LISTENING,
                 AssistantState.THINKING_SPEAKING,
             }:
                 return
+            await self._offline_engine.disconnect()
+            self._engine = self._cloud_engine
+            self._bind_engine_callbacks(self._cloud_engine)
             await self._safe_transition(AssistantState.WAKING, reason=reason)
             if chime:
                 self._play_chime(523.25, 783.99)
@@ -567,6 +709,18 @@ class SessionManager:
                 await self._safe_transition(AssistantState.LISTENING, reason=reason)
             except Exception as exc:
                 self._consecutive_connect_failures += 1
+                if self._settings.offline.enabled and (
+                    _is_network_or_auth_outage(exc) or self._consecutive_connect_failures >= 2
+                ):
+                    logger.warning("cloud_connect_failed_entering_offline", error=str(exc))
+                    await self._enter_offline_unlocked(
+                        reason=f"auto_fallback:{reason}",
+                        pinned=False,
+                        chime=False,
+                        detail=str(exc),
+                    )
+                    return
+
                 err_lower = str(exc).lower()
                 is_quota = any(k in err_lower for k in ("quota", "1011", "429", "exhausted"))
                 base_delay = 15.0 if is_quota else 3.0
@@ -583,6 +737,95 @@ class SessionManager:
                     )
                 )
                 await self._safe_transition(AssistantState.WARM_STANDBY, reason="connect_failed")
+
+    async def _enter_offline_unlocked(
+        self,
+        *,
+        reason: str,
+        pinned: bool,
+        chime: bool = False,
+        detail: str | None = None,
+    ) -> None:
+        self._pending_sleep = False
+        self._echo_guard.reset_holdoff()
+        self._preroll.clear()
+        self._vad.reset()
+        await self._safe_disable_vision(reason="offline_mode")
+        await self._cloud_engine.disconnect()
+        self._offline_pinned = pinned
+        self._engine = self._offline_engine
+        self._bind_engine_callbacks(self._offline_engine)
+        if chime:
+            self._play_chime(440.0, 659.25)
+        await self._offline_engine.connect(
+            system_instruction=self.current_instruction(),
+            tools=self.current_offline_tools(),
+        )
+        self._last_probe_ts = time.monotonic()
+        self._last_activity_ts = time.monotonic()
+        await self._safe_transition(AssistantState.OFFLINE_MODE, reason=reason)
+        msg = (
+            f"Offline Mode active ({self._settings.offline.ollama_model})."
+            if pinned
+            else f"Cloud unreachable ({detail or reason}); switched to Offline Mode "
+            f"({self._settings.offline.ollama_model})."
+        )
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="info" if pinned else "warning",
+                message=msg,
+                source="brain.session_manager",
+            )
+        )
+
+    async def enter_offline_mode(self, reason: str = "manual", *, pinned: bool = True) -> None:
+        """Switch JARVIS into local OFFLINE_MODE powered by Ollama + local STT/TTS."""
+        async with self._lifecycle_lock:
+            if (
+                self._state_machine.state == AssistantState.OFFLINE_MODE
+                and self._offline_pinned == pinned
+            ):
+                return
+            await self._enter_offline_unlocked(reason=reason, pinned=pinned)
+
+    async def switch_to_online_mode(self, reason: str = "manual") -> bool:
+        """Attempt restoring Gemini Live cloud session from OFFLINE_MODE."""
+        async with self._lifecycle_lock:
+            self._offline_pinned = False
+            if self._state_machine.state == AssistantState.SLEEPING:
+                return True
+            await self._offline_engine.disconnect()
+            self._engine = self._cloud_engine
+            self._bind_engine_callbacks(self._cloud_engine)
+            await self._safe_transition(AssistantState.WAKING, reason=reason)
+            try:
+                await self._connect_with_search_fallback()
+                self._go_away_pending = False
+                self._connect_backoff_until = 0.0
+                self._consecutive_connect_failures = 0
+                self._last_activity_ts = time.monotonic()
+                await self._safe_transition(AssistantState.LISTENING, reason=reason)
+                await self._bus.publish(
+                    SystemAlertEvent(
+                        level="info",
+                        message="Restored online Gemini Live session.",
+                        source="brain.session_manager",
+                    )
+                )
+                return True
+            except Exception as exc:
+                logger.warning("switch_to_online_failed_staying_offline", error=str(exc))
+                if self._settings.offline.enabled:
+                    await self._enter_offline_unlocked(
+                        reason=f"online_retry_failed:{reason}",
+                        pinned=False,
+                        detail=str(exc),
+                    )
+                else:
+                    await self._safe_transition(
+                        AssistantState.WARM_STANDBY, reason="connect_failed"
+                    )
+                return False
 
     async def _connect_with_search_fallback(self) -> None:
         handle = self._resume_handle if self._resumable else None
@@ -677,7 +920,9 @@ class SessionManager:
             self._pending_voice_chunks.clear()
             self._echo_guard.reset_holdoff()
             await self._safe_disable_vision(reason=f"sleep:{reason}")
-            await self._engine.disconnect()
+            await self._cloud_engine.disconnect()
+            if self._offline_engine is not self._cloud_engine:
+                await self._offline_engine.disconnect()
             await self._safe_consolidate_memory()
             self._preroll.clear()
             self._vad.reset()
@@ -695,7 +940,7 @@ class SessionManager:
             await self._bus.publish(
                 SystemAlertEvent(
                     level="warning",
-                    message="Message not sent: Gemini Live is currently disconnected.",
+                    message="Message not sent: assistant session is currently disconnected.",
                     source="brain.session_manager",
                 )
             )
@@ -784,26 +1029,50 @@ class SessionManager:
                         await self.resume_from_standby(replay_preroll=True)
                 continue
 
-            if state in {AssistantState.LISTENING, AssistantState.THINKING_SPEAKING}:
+            if state in {
+                AssistantState.LISTENING,
+                AssistantState.THINKING_SPEAKING,
+                AssistantState.OFFLINE_MODE,
+            }:
                 decision = self._echo_guard.evaluate(frame, playback_bytes)
                 if decision.vad_result.speech_started:
                     self._last_activity_ts = time.monotonic()
                     await self._bus.publish(SpeechStartEvent(source="brain.session_manager"))
-                if decision.vad_result.speech_ended:
-                    self._last_activity_ts = time.monotonic()
-                    await self._bus.publish(SpeechEndEvent(source="brain.session_manager"))
                 if decision.allow_forward and self._engine.is_connected:
                     if decision.vad_result.is_speech:
                         self._last_activity_ts = time.monotonic()
                     await self._engine.send_audio(frame)
+                if decision.vad_result.speech_ended:
+                    self._last_activity_ts = time.monotonic()
+                    await self._bus.publish(SpeechEndEvent(source="brain.session_manager"))
+                    if state == AssistantState.OFFLINE_MODE and self._engine.is_connected:
+                        await self._engine.send_audio_end()
 
     async def _idle_watchdog_loop(self) -> None:
         idle_limit = float(self._settings.lifecycle.warm_standby_idle_seconds)
+        probe_interval = float(self._settings.offline.cloud_reconnect_probe_seconds)
         while self._running:
             await asyncio.sleep(self._watchdog_interval_s)
             if not self._running:
                 break
             state = self._state_machine.state
+            if state == AssistantState.OFFLINE_MODE:
+                if (
+                    not self._offline_pinned
+                    and not self._pending_sleep
+                    and self._settings.has_gemini_api_key
+                    and (time.monotonic() - self._last_probe_ts) >= probe_interval
+                    and not self._vad.is_speech_active
+                    and self._turn_finished_event.is_set()
+                    and not self._echo_guard.is_playback_active(
+                        self._playback.ring_buffer.available_bytes
+                    )
+                ):
+                    self._last_probe_ts = time.monotonic()
+                    if await self._cloud_probe_fn():
+                        await self.switch_to_online_mode(reason="connectivity_restored")
+                continue
+
             if state != AssistantState.LISTENING or self._pending_sleep:
                 continue
 
@@ -820,7 +1089,7 @@ class SessionManager:
 
     async def _handle_due_alert(self, alert: AlertRecord) -> None:
         can_speak_cue = (
-            self._state_machine.state == AssistantState.LISTENING
+            self._state_machine.state in {AssistantState.LISTENING, AssistantState.OFFLINE_MODE}
             and self._engine.is_connected
             and self._turn_finished_event.is_set()
             and not self._vad.is_speech_active

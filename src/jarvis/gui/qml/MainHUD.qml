@@ -30,7 +30,8 @@ Window {
     function tabIndex() {
         if (jarvisBridge.activeTab === "memory") return 1
         if (jarvisBridge.activeTab === "audit") return 2
-        if (jarvisBridge.activeTab === "settings") return 3
+        if (jarvisBridge.activeTab === "plugins") return 3
+        if (jarvisBridge.activeTab === "settings") return 4
         return 0
     }
 
@@ -108,6 +109,30 @@ Window {
                     }
                     Rectangle {
                         radius: 6
+                        color: jarvisBridge.isOffline ? "#27173A" : "#121C2B"
+                        border.width: 1
+                        border.color: jarvisBridge.isOffline ? "#BA68C8" : "#273B52"
+                        implicitWidth: modeToggleLabel.implicitWidth + 12
+                        implicitHeight: 20
+
+                        Text {
+                            id: modeToggleLabel
+                            anchors.centerIn: parent
+                            text: jarvisBridge.isOffline ? "Go Online" : "Offline"
+                            color: jarvisBridge.isOffline ? "#E6C7FF" : "#9CC0D6"
+                            font.pixelSize: 10
+                            font.bold: jarvisBridge.isOffline
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            cursorShape: Qt.PointingHandCursor
+                            onClicked: jarvisBridge.toggleOfflineMode()
+                        }
+                    }
+
+                    Rectangle {
+                        radius: 6
                         color: "#121C2B"
                         border.width: 1
                         border.color: "#273B52"
@@ -177,6 +202,7 @@ Window {
                         {"id": "live", "label": "Live"},
                         {"id": "memory", "label": "Memory"},
                         {"id": "audit", "label": "Audit"},
+                        {"id": "plugins", "label": "Plugins / MCP"},
                         {"id": "settings", "label": "Settings"}
                     ]
                     delegate: Button {
@@ -389,7 +415,7 @@ Window {
                             id: inputField
                             Layout.fillWidth: true
                             implicitHeight: 36
-                            placeholderText: "Type English / தமிழ் / Tanglish or /memory, /audit, /settings..."
+                            placeholderText: "Type English / தமிழ் / Tanglish or /memory, /audit, /plugins, /mcp..."
                             placeholderTextColor: "#637E96"
                             color: "#EAF6FC"
                             font.family: jarvisBridge.tamilFont
@@ -465,7 +491,10 @@ Window {
                 // 2. Audit Viewer
                 AuditViewer {}
 
-                // 3. Settings Drawer
+                // 3. Plugins & MCP Manager
+                PluginMCPManager {}
+
+                // 4. Settings Drawer
                 SettingsDrawer {}
             }
 

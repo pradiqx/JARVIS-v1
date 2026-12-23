@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shlex
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
@@ -22,7 +23,9 @@ from jarvis.core.events import (
     AudioLevelEvent,
     ConfirmationRequiredEvent,
     ConfirmationResponseEvent,
+    MCPUpdatedEvent,
     MemoryUpdatedEvent,
+    PluginsUpdatedEvent,
     ReminderTriggeredEvent,
     ScreenVisionStatusEvent,
     SystemAlertEvent,
@@ -32,11 +35,17 @@ from jarvis.core.events import (
 )
 from jarvis.gui.models import (
     AuditListModel,
+    MCPServerListItem,
+    MCPServerListModel,
     MemoryListItem,
     MemoryListModel,
+    PluginListItem,
+    PluginListModel,
     TranscriptEntry,
     TranscriptListModel,
 )
+from jarvis.mcp_client import MCPServerConfig, MCPServerRecord
+from jarvis.plugins import PluginRecord
 from jarvis.security.audit_logger import AuditEntry
 
 if TYPE_CHECKING:
@@ -56,7 +65,7 @@ _STATE_LABELS: dict[str, str] = {
     AssistantState.ERROR.value: "ERROR",
 }
 
-_VALID_TABS = frozenset({"live", "memory", "audit", "settings"})
+_VALID_TABS = frozenset({"live", "memory", "audit", "plugins", "settings"})
 
 _DEFAULT_VOICE_PRESETS: tuple[dict[str, str], ...] = (
     {"id": "ta-in-techagent-2", "label": "ta-in-techagent-2 (Tamil/Tanglish Default)"},
@@ -96,6 +105,9 @@ class JarvisBridge(QtCore.QObject):
     confirmationChanged = QtCore.Signal()
     memoryInfoChanged = QtCore.Signal()
     auditInfoChanged = QtCore.Signal()
+    pluginsChanged = QtCore.Signal()
+    mcpChanged = QtCore.Signal()
+    pluginsSubTabChanged = QtCore.Signal()
     settingsChanged = QtCore.Signal()
     quitRequested = QtCore.Signal()
 
@@ -114,6 +126,10 @@ class JarvisBridge(QtCore.QObject):
     _evTtfa = QtCore.Signal(int)
     _evMemoryRows = QtCore.Signal(object, str)
     _evAuditRows = QtCore.Signal(object, str)
+    _evPluginRows = QtCore.Signal(object, str)
+    _evPluginsUpdated = QtCore.Signal(str, str, int, str)
+    _evMcpRows = QtCore.Signal(object, str)
+    _evMcpUpdated = QtCore.Signal(str, str, int, int, str)
     _evVoicesLoaded = QtCore.Signal(object, str)
     _evSettingsFeedback = QtCore.Signal(str, bool)
 
@@ -130,6 +146,8 @@ class JarvisBridge(QtCore.QObject):
         self._transcript_model = TranscriptListModel(parent=self)
         self._memory_model = MemoryListModel(parent=self)
         self._audit_model = AuditListModel(parent=self)
+        self._plugin_model = PluginListModel(parent=self)
+        self._mcp_model = MCPServerListModel(parent=self)
 
         self._session_manager: SessionManager | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -166,6 +184,13 @@ class JarvisBridge(QtCore.QObject):
         self._audit_decision = "all"
         self._audit_summary_text = "No audit entries loaded."
 
+        # Plugins & MCP inspector state
+        self._plugin_status_text = "No plugins scanned yet."
+        self._plugins_dir_text = str(settings.plugins_path)
+        self._mcp_status_text = "No MCP servers configured."
+        self._mcp_config_path_text = str(settings.mcp_config_path)
+        self._plugins_sub_tab = "plugins"
+
         # Settings catalog & status
         self._input_devices: list[dict[str, str]] = [{"label": "Default (OS)", "spec": ""}]
         self._output_devices: list[dict[str, str]] = [{"label": "Default (OS)", "spec": ""}]
@@ -201,6 +226,10 @@ class JarvisBridge(QtCore.QObject):
         self._evTtfa.connect(self._apply_ttfa)
         self._evMemoryRows.connect(self._apply_memory_rows)
         self._evAuditRows.connect(self._apply_audit_rows)
+        self._evPluginRows.connect(self._apply_plugin_rows)
+        self._evPluginsUpdated.connect(self._apply_plugins_updated)
+        self._evMcpRows.connect(self._apply_mcp_rows)
+        self._evMcpUpdated.connect(self._apply_mcp_updated)
         self._evVoicesLoaded.connect(self._apply_voices_loaded)
         self._evSettingsFeedback.connect(self._apply_settings_feedback)
 
@@ -219,6 +248,16 @@ class JarvisBridge(QtCore.QObject):
         """Expose reactive QAbstractListModel for AuditViewer."""
         return self._audit_model
 
+    @property
+    def plugin_model(self) -> PluginListModel:
+        """Expose reactive QAbstractListModel for PluginMCPManager."""
+        return self._plugin_model
+
+    @property
+    def mcp_model(self) -> MCPServerListModel:
+        """Expose reactive QAbstractListModel for MCP Servers view."""
+        return self._mcp_model
+
     # ---- Reactive QML Properties ----
 
     @QtCore.Property(str, notify=stateChanged)
@@ -228,6 +267,10 @@ class JarvisBridge(QtCore.QObject):
     @QtCore.Property(str, notify=stateChanged)
     def stateLabel(self) -> str:
         return _STATE_LABELS.get(self._state_name, self._state_name.upper())
+
+    @QtCore.Property(bool, notify=stateChanged)
+    def isOffline(self) -> bool:
+        return self._state_name == AssistantState.OFFLINE_MODE.value
 
     @QtCore.Property(float, notify=audioLevelsChanged)
     def inputLevel(self) -> float:
@@ -341,6 +384,26 @@ class JarvisBridge(QtCore.QObject):
     def auditSummaryText(self) -> str:
         return self._audit_summary_text
 
+    @QtCore.Property(str, notify=pluginsChanged)
+    def pluginStatusText(self) -> str:
+        return self._plugin_status_text
+
+    @QtCore.Property(str, constant=True)
+    def pluginsDirText(self) -> str:
+        return self._plugins_dir_text
+
+    @QtCore.Property(str, notify=mcpChanged)
+    def mcpStatusText(self) -> str:
+        return self._mcp_status_text
+
+    @QtCore.Property(str, constant=True)
+    def mcpConfigPathText(self) -> str:
+        return self._mcp_config_path_text
+
+    @QtCore.Property(str, notify=pluginsSubTabChanged)
+    def pluginsSubTab(self) -> str:
+        return self._plugins_sub_tab
+
     @QtCore.Property("QVariantList", notify=settingsChanged)
     def inputDevices(self) -> list[dict[str, str]]:
         return list(self._input_devices)
@@ -425,6 +488,8 @@ class JarvisBridge(QtCore.QObject):
             self.visionChanged.emit()
             self.refreshMemory("")
             self.refreshAudit("", "all", "all")
+            self.refreshPlugins()
+            self.refreshMcpServers()
 
         self.refreshAudioDevices()
 
@@ -479,6 +544,22 @@ class JarvisBridge(QtCore.QObject):
             event_bus.subscribe(
                 ReminderTriggeredEvent,
                 lambda e: self._evReminder.emit(e.kind, int(e.alert_id), e.title),
+            ),
+            event_bus.subscribe(
+                PluginsUpdatedEvent,
+                lambda e: self._evPluginsUpdated.emit(
+                    e.operation, e.plugin_id or "", int(e.loaded_count), e.error or ""
+                ),
+            ),
+            event_bus.subscribe(
+                MCPUpdatedEvent,
+                lambda e: self._evMcpUpdated.emit(
+                    e.operation,
+                    e.server_id or "",
+                    int(e.connected_count),
+                    int(e.tool_count),
+                    e.error or "",
+                ),
             ),
         ]
 
@@ -670,6 +751,73 @@ class JarvisBridge(QtCore.QObject):
         self.auditInfoChanged.emit()
 
     @QtCore.Slot(object, str)
+    def _apply_plugin_rows(self, items: list[PluginListItem], status_text: str) -> None:
+        self._plugin_model.set_items(items)
+        self._plugin_status_text = status_text
+        self.pluginsChanged.emit()
+
+    @QtCore.Slot(str, str, int, str)
+    def _apply_plugins_updated(
+        self, operation: str, plugin_id: str, loaded_count: int, error: str
+    ) -> None:
+        if self._session_manager is not None:
+            records = self._session_manager.plugin_manager.list_plugins()
+            items, status = self._format_plugin_rows(records)
+            self._apply_plugin_rows(items, status)
+        if operation == "scan" and not error:
+            return
+        target = plugin_id or "all"
+        if error:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Plugin {operation} ({target}) failed: {error}",
+                kind="alert",
+                meta="PLUGIN",
+            )
+        else:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Plugin {operation} ({target}) -> {loaded_count} loaded.",
+                kind="alert",
+                meta="PLUGIN",
+            )
+
+    @QtCore.Slot(object, str)
+    def _apply_mcp_rows(self, items: list[MCPServerListItem], status_text: str) -> None:
+        self._mcp_model.set_items(items)
+        self._mcp_status_text = status_text
+        self.mcpChanged.emit()
+
+    @QtCore.Slot(str, str, int, int, str)
+    def _apply_mcp_updated(
+        self, operation: str, server_id: str, connected_count: int, tool_count: int, error: str
+    ) -> None:
+        if self._session_manager is not None:
+            records = self._session_manager.mcp_manager.list_servers()
+            items, status = self._format_mcp_rows(records)
+            self._apply_mcp_rows(items, status)
+        if operation == "scan" and not error:
+            return
+        target = server_id or "all"
+        if error:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"MCP {operation} ({target}) failed: {error}",
+                kind="alert",
+                meta="MCP",
+            )
+        else:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=(
+                    f"MCP {operation} ({target}) -> {connected_count} connected, "
+                    f"{tool_count} tools."
+                ),
+                kind="alert",
+                meta="MCP",
+            )
+
+    @QtCore.Slot(object, str)
     def _apply_voices_loaded(self, options: list[dict[str, str]], status_text: str) -> None:
         self._loading_voices = False
         if options:
@@ -714,7 +862,7 @@ class JarvisBridge(QtCore.QObject):
 
     @QtCore.Slot(str)
     def setActiveTab(self, tab: str) -> None:
-        """Switch MainHUD workspace tab ('live', 'memory', 'audit', 'settings')."""
+        """Switch MainHUD workspace tab ('live', 'memory', 'audit', 'plugins', 'settings')."""
         clean = tab.strip().lower()
         if clean not in _VALID_TABS or self._active_tab == clean:
             return
@@ -724,6 +872,9 @@ class JarvisBridge(QtCore.QObject):
             self.refreshMemory(self._memory_query)
         elif clean == "audit":
             self.refreshAudit(self._audit_query, self._audit_tier, self._audit_decision)
+        elif clean == "plugins":
+            self.refreshPlugins()
+            self.refreshMcpServers()
         elif clean == "settings":
             self.refreshAudioDevices()
 
@@ -820,6 +971,18 @@ class JarvisBridge(QtCore.QObject):
         self._incognito = next_val
         self.incognitoChanged.emit()
         self._dispatch(self._session_manager.memory_manager.set_incognito(next_val))
+
+    @QtCore.Slot()
+    def toggleOfflineMode(self) -> None:
+        """Switch between local OFFLINE_MODE (Ollama) and online Gemini Live."""
+        if self._session_manager is None:
+            return
+        if self._state_name == AssistantState.OFFLINE_MODE.value:
+            self._dispatch(self._session_manager.switch_to_online_mode(reason="gui_toggle"))
+        else:
+            self._dispatch(
+                self._session_manager.enter_offline_mode(reason="gui_toggle", pinned=True)
+            )
 
     @QtCore.Slot(str)
     def setLanguageMode(self, mode: str) -> None:
@@ -1026,6 +1189,295 @@ class JarvisBridge(QtCore.QObject):
             f"(Allowed: {counts['allowed']}, Denied: {counts['denied']})"
         )
         self._evAuditRows.emit(entries, summary)
+
+    # ---- Plugins & MCP Manager Slots ----
+
+    @QtCore.Slot(str)
+    def setPluginsSubTab(self, sub_tab: str) -> None:
+        """Switch inside Plugins/MCP tab between 'plugins' and 'mcp'."""
+        clean = sub_tab.strip().lower()
+        if clean not in {"plugins", "mcp"} or self._plugins_sub_tab == clean:
+            return
+        self._plugins_sub_tab = clean
+        self.pluginsSubTabChanged.emit()
+        if clean == "mcp":
+            self.refreshMcpServers()
+        else:
+            self.refreshPlugins()
+
+    @staticmethod
+    def _record_to_plugin_item(rec: PluginRecord) -> PluginListItem:
+        perms = ", ".join(rec.permissions) if rec.permissions else "none"
+        tools_txt = (
+            ", ".join(f"{t['name']} ({t['tier']})" for t in rec.tools)
+            if rec.tools
+            else "no tools declared"
+        )
+        return PluginListItem(
+            plugin_id=rec.plugin_id,
+            name=rec.name,
+            version=rec.version,
+            description=rec.description,
+            author=rec.author,
+            enabled=rec.enabled,
+            status=rec.status,
+            requested_tier=rec.requested_tier,
+            tier_override=rec.tier_override,
+            effective_tier=rec.effective_tier,
+            permissions_text=perms,
+            tools_summary=tools_txt,
+            tool_count=len(rec.tools),
+            error_message=rec.error or "",
+            plugin_dir=rec.plugin_dir,
+        )
+
+    def _format_plugin_rows(self, records: list[PluginRecord]) -> tuple[list[PluginListItem], str]:
+        items = [self._record_to_plugin_item(rec) for rec in records]
+        loaded = sum(1 for rec in records if rec.status == "loaded")
+        return items, f"{len(records)} discovered ({loaded} loaded)"
+
+    def _emit_plugin_snapshot(self) -> None:
+        if self._session_manager is None:
+            return
+        items, status = self._format_plugin_rows(
+            self._session_manager.plugin_manager.list_plugins()
+        )
+        self._evPluginRows.emit(items, status)
+
+    @QtCore.Slot()
+    def refreshPlugins(self) -> None:
+        """Scan plugins directory and refresh PluginListModel."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._refresh_plugins_async())
+
+    async def _refresh_plugins_async(self) -> None:
+        assert self._session_manager is not None
+        records = await self._session_manager.plugin_manager.scan()
+        items, status = self._format_plugin_rows(records)
+        self._evPluginRows.emit(items, status)
+
+    @QtCore.Slot(str, bool)
+    def togglePluginEnabled(self, plugin_id: str, enabled: bool) -> None:
+        """Enable or disable a local plugin and hot-reload tools into the live session."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._toggle_plugin_async(plugin_id.strip(), bool(enabled)))
+
+    async def _toggle_plugin_async(self, plugin_id: str, enabled: bool) -> None:
+        assert self._session_manager is not None
+        pm = self._session_manager.plugin_manager
+        try:
+            if enabled:
+                await pm.enable_plugin(plugin_id)
+            else:
+                await pm.disable_plugin(plugin_id)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Plugin toggle failed ({plugin_id}): {exc}")
+        self._emit_plugin_snapshot()
+
+    @QtCore.Slot(str, str)
+    def setPluginTier(self, plugin_id: str, tier: str) -> None:
+        """Update plugin trust override ('default', 'safe', 'confirm', or 'restricted')."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._set_plugin_tier_async(plugin_id.strip(), tier.strip().lower()))
+
+    async def _set_plugin_tier_async(self, plugin_id: str, tier: str) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.plugin_manager.set_tier_override(plugin_id, tier)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Plugin tier update failed ({plugin_id}): {exc}")
+        self._emit_plugin_snapshot()
+
+    @QtCore.Slot(str)
+    def reloadPlugins(self, plugin_id: str = "") -> None:
+        """Hot-reload one plugin or all plugins from disk."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._reload_plugins_async(plugin_id.strip()))
+
+    async def _reload_plugins_async(self, plugin_id: str) -> None:
+        assert self._session_manager is not None
+        pm = self._session_manager.plugin_manager
+        try:
+            if plugin_id:
+                await pm.reload_plugin(plugin_id)
+            else:
+                await pm.reload_all()
+        except Exception as exc:
+            self._evAlert.emit("error", f"Plugin reload failed: {exc}")
+        self._emit_plugin_snapshot()
+
+    @staticmethod
+    def _record_to_mcp_item(rec: MCPServerRecord) -> MCPServerListItem:
+        tools_txt = (
+            ", ".join(f"{t['name']} ({t['tier']})" for t in rec.tools)
+            if rec.tools
+            else "no tools discovered"
+        )
+        cfg = rec.config
+        return MCPServerListItem(
+            server_id=rec.server_id,
+            name=rec.name,
+            transport=rec.transport,
+            enabled=rec.enabled,
+            status=rec.status,
+            risk_tier=rec.risk_tier,
+            endpoint_summary=rec.endpoint_summary,
+            tools_summary=tools_txt,
+            tool_count=rec.tool_count,
+            error_message=rec.error or "",
+            command_text=cfg.command or "",
+            args_text=" ".join(cfg.args),
+            url_text=cfg.url or "",
+            env_json=json.dumps(cfg.env, indent=2) if cfg.env else "{}",
+            headers_json=json.dumps(cfg.headers, indent=2) if cfg.headers else "{}",
+            timeout_seconds=float(cfg.timeout_seconds),
+        )
+
+    def _format_mcp_rows(
+        self, records: list[MCPServerRecord]
+    ) -> tuple[list[MCPServerListItem], str]:
+        items = [self._record_to_mcp_item(rec) for rec in records]
+        connected = sum(1 for rec in records if rec.status == "connected")
+        tools_total = sum(rec.tool_count for rec in records)
+        return items, f"{len(records)} configured ({connected} connected, {tools_total} tools)"
+
+    def _emit_mcp_snapshot(self) -> None:
+        if self._session_manager is None:
+            return
+        items, status = self._format_mcp_rows(self._session_manager.mcp_manager.list_servers())
+        self._evMcpRows.emit(items, status)
+
+    @QtCore.Slot()
+    def refreshMcpServers(self) -> None:
+        """Scan MCP config store and update MCPServerListModel."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._refresh_mcp_async())
+
+    async def _refresh_mcp_async(self) -> None:
+        assert self._session_manager is not None
+        records = await self._session_manager.mcp_manager.scan()
+        items, status = self._format_mcp_rows(records)
+        self._evMcpRows.emit(items, status)
+
+    @QtCore.Slot(str, str, str, str, str, str, str, str, str, bool)
+    def saveMcpServer(
+        self,
+        server_id: str,
+        name: str,
+        transport: str,
+        command: str,
+        args_text: str,
+        url: str,
+        env_json: str,
+        headers_json: str,
+        risk_tier: str,
+        enabled: bool,
+    ) -> None:
+        """Validate, persist, and optionally connect a stdio or streamable-http MCP server."""
+        if self._session_manager is None:
+            return
+        try:
+            parsed_env = json.loads(env_json.strip() or "{}")
+            parsed_headers = json.loads(headers_json.strip() or "{}")
+            if not isinstance(parsed_env, dict) or not isinstance(parsed_headers, dict):
+                raise ValueError("Env and Headers must be JSON objects.")
+            args_list = shlex.split(args_text) if args_text.strip() else []
+            cfg = MCPServerConfig(
+                id=server_id.strip(),
+                name=name.strip(),
+                transport=transport.strip().lower(),  # type: ignore[arg-type]
+                enabled=bool(enabled),
+                risk_tier=risk_tier.strip().lower() or None,  # type: ignore[arg-type]
+                command=command.strip() or None,
+                args=args_list,
+                env={str(k): str(v) for k, v in parsed_env.items()},
+                url=url.strip() or None,
+                headers={str(k): str(v) for k, v in parsed_headers.items()},
+            )
+        except Exception as exc:
+            self._mcp_status_text = f"Invalid server config: {exc}"
+            self.mcpChanged.emit()
+            self._apply_alert("error", f"MCP config error: {exc}")
+            return
+        self._dispatch(self._save_mcp_async(cfg))
+
+    async def _save_mcp_async(self, cfg: MCPServerConfig) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.mcp_manager.add_or_update_server(cfg)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Failed to save MCP server '{cfg.id}': {exc}")
+        self._emit_mcp_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def toggleMcpEnabled(self, server_id: str, enabled: bool) -> None:
+        """Enable/connect or disable/disconnect an MCP server live."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._toggle_mcp_async(server_id.strip(), bool(enabled)))
+
+    async def _toggle_mcp_async(self, server_id: str, enabled: bool) -> None:
+        assert self._session_manager is not None
+        mm = self._session_manager.mcp_manager
+        try:
+            if enabled:
+                await mm.enable_server(server_id)
+            else:
+                await mm.disable_server(server_id)
+        except Exception as exc:
+            self._evAlert.emit("error", f"MCP toggle failed ({server_id}): {exc}")
+        self._emit_mcp_snapshot()
+
+    @QtCore.Slot(str)
+    def reconnectMcpServer(self, server_id: str = "") -> None:
+        """Reconnect one MCP server or reload all configured MCP servers."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._reconnect_mcp_async(server_id.strip()))
+
+    async def _reconnect_mcp_async(self, server_id: str) -> None:
+        assert self._session_manager is not None
+        mm = self._session_manager.mcp_manager
+        try:
+            if server_id:
+                await mm.reconnect_server(server_id)
+            else:
+                await mm.reload_all()
+        except Exception as exc:
+            self._evAlert.emit("error", f"MCP reconnect failed: {exc}")
+        self._emit_mcp_snapshot()
+
+    @QtCore.Slot(str, str)
+    def setMcpServerTier(self, server_id: str, tier: str) -> None:
+        """Update per-server trust tier ('safe', 'confirm', or 'restricted')."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._set_mcp_tier_async(server_id.strip(), tier.strip().lower()))
+
+    async def _set_mcp_tier_async(self, server_id: str, tier: str) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.mcp_manager.set_server_tier(server_id, tier)
+        except Exception as exc:
+            self._evAlert.emit("error", f"MCP tier update failed ({server_id}): {exc}")
+        self._emit_mcp_snapshot()
+
+    @QtCore.Slot(str)
+    def removeMcpServer(self, server_id: str) -> None:
+        """Disconnect and remove an MCP server from data/mcp_servers.json."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._remove_mcp_async(server_id.strip()))
+
+    async def _remove_mcp_async(self, server_id: str) -> None:
+        assert self._session_manager is not None
+        await self._session_manager.mcp_manager.remove_server(server_id)
+        self._emit_mcp_snapshot()
 
     # ---- Settings Drawer Slots ----
 
@@ -1244,6 +1696,14 @@ class JarvisBridge(QtCore.QObject):
         if cmd == "/wake" and self._session_manager is not None:
             self._dispatch(self._session_manager.wake_up(reason="gui_command"))
             return
+        if cmd == "/offline" and self._session_manager is not None:
+            self._dispatch(
+                self._session_manager.enter_offline_mode(reason="gui_command", pinned=True)
+            )
+            return
+        if cmd == "/online" and self._session_manager is not None:
+            self._dispatch(self._session_manager.switch_to_online_mode(reason="gui_command"))
+            return
         if cmd == "/stop":
             self.stopSpeaking()
             return
@@ -1283,10 +1743,35 @@ class JarvisBridge(QtCore.QObject):
             if should_toggle:
                 self.toggleIncognito()
             return
-        if cmd in {"/memory", "/audit", "/settings", "/live"}:
-            self.setActiveTab(cmd.lstrip("/"))
+        if cmd in {"/memory", "/audit", "/plugins", "/mcp", "/settings", "/live"}:
+            target_tab = "plugins" if cmd == "/mcp" else cmd.lstrip("/")
+            self.setActiveTab(target_tab)
             if cmd == "/memory" and arg:
                 self.refreshMemory(arg)
+            elif cmd == "/plugins":
+                self.setPluginsSubTab("plugins")
+                if arg:
+                    sub_parts = arg.split()
+                    sub = sub_parts[0].lower()
+                    if sub == "reload":
+                        self.reloadPlugins(sub_parts[1] if len(sub_parts) > 1 else "")
+                    elif sub == "enable" and len(sub_parts) > 1:
+                        self.togglePluginEnabled(sub_parts[1], True)
+                    elif sub == "disable" and len(sub_parts) > 1:
+                        self.togglePluginEnabled(sub_parts[1], False)
+            elif cmd == "/mcp":
+                self.setPluginsSubTab("mcp")
+                if arg:
+                    sub_parts = arg.split()
+                    sub = sub_parts[0].lower()
+                    if sub in {"reload", "reconnect"}:
+                        self.reconnectMcpServer(sub_parts[1] if len(sub_parts) > 1 else "")
+                    elif sub == "enable" and len(sub_parts) > 1:
+                        self.toggleMcpEnabled(sub_parts[1], True)
+                    elif sub == "disable" and len(sub_parts) > 1:
+                        self.toggleMcpEnabled(sub_parts[1], False)
+                    elif sub == "remove" and len(sub_parts) > 1:
+                        self.removeMcpServer(sub_parts[1])
             return
         self._apply_alert("info", f"Unknown GUI command: {cmd}")
 
@@ -1301,8 +1786,12 @@ class JarvisBridge(QtCore.QObject):
 __all__ = [
     "AuditListModel",
     "JarvisBridge",
+    "MCPServerListItem",
+    "MCPServerListModel",
     "MemoryListItem",
     "MemoryListModel",
+    "PluginListItem",
+    "PluginListModel",
     "TranscriptEntry",
     "TranscriptListModel",
 ]

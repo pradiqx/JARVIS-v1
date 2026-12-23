@@ -18,6 +18,7 @@ Item {
         if (stateName === "thinking_speaking") return "#FFB300"
         if (stateName === "waking") return "#26FFE6"
         if (stateName === "warm_standby") return "#4FC3F7"
+        if (stateName === "offline_mode") return "#BA68C8"
         if (stateName === "error") return "#FF5252"
         return "#546E7A"
     }
@@ -26,6 +27,7 @@ Item {
         if (stateName === "thinking_speaking") return 2.4
         if (stateName === "waking") return 3.0
         if (stateName === "listening") return 1.25
+        if (stateName === "offline_mode") return 0.95
         if (stateName === "warm_standby") return 0.7
         return 0.35
     }

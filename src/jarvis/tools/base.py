@@ -73,6 +73,17 @@ class BaseTool(ABC):
             parameters_json_schema=self.args_schema.model_json_schema(),
         )
 
+    def to_ollama_declaration(self) -> dict[str, Any]:
+        """Generate an OpenAI/Ollama-compatible function tool schema dict."""
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.args_schema.model_json_schema(),
+            },
+        }
+
     def summarize_call(self, args: BaseModel) -> str:
         """Format a concise human-readable description for Tier-2 prompts and audits."""
         dumped = args.model_dump(exclude_none=True)

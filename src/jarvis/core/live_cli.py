@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import shlex
 import sys
 import threading
 from collections.abc import Callable
@@ -25,7 +26,9 @@ from jarvis.core.events import (
     ConfirmationRequiredEvent,
     ConfirmationResponseEvent,
     InterruptPlaybackEvent,
+    MCPUpdatedEvent,
     MemoryUpdatedEvent,
+    PluginsUpdatedEvent,
     ReminderTriggeredEvent,
     ScreenVisionStatusEvent,
     SystemAlertEvent,
@@ -34,6 +37,7 @@ from jarvis.core.events import (
     TranscriptEvent,
     WakeWordDetectedEvent,
 )
+from jarvis.mcp_client import MCPServerConfig
 
 logger = get_logger("jarvis.core.live_cli")
 
@@ -56,6 +60,7 @@ class LiveVoiceCLI:
         half_duplex: bool = False,
         text_only: bool = False,
         start_sleeping: bool | None = None,
+        start_offline: bool = False,
         enable_vision: bool = False,
         echo_guard_mode: EchoGuardMode | None = None,
         printer: OutputPrinter | None = None,
@@ -86,6 +91,7 @@ class LiveVoiceCLI:
             playback=self._playback,
             vad=vad,
             wake_detector=wake_detector,
+            start_offline=start_offline,
             text_only=text_only,
             metrics_callback=self._on_turn_metrics,
         )
@@ -200,6 +206,31 @@ class LiveVoiceCLI:
         reason = f" ({event.reason})" if event.reason else ""
         self._printer(f"[VISION] {state} ({mode}, target={event.target}){reason}")
 
+    def _on_plugins_updated(self, event: PluginsUpdatedEvent) -> None:
+        if event.operation == "scan" and not event.error:
+            return
+        self._close_open_transcript_line()
+        target = event.plugin_id or "all"
+        if event.error:
+            self._printer(f"[PLUGINS] {event.operation} ({target}) error: {event.error}")
+        else:
+            self._printer(
+                f"[PLUGINS] {event.operation} ({target}) -> {event.loaded_count} plugin(s) loaded."
+            )
+
+    def _on_mcp_updated(self, event: MCPUpdatedEvent) -> None:
+        if event.operation == "scan" and not event.error:
+            return
+        self._close_open_transcript_line()
+        target = event.server_id or "all"
+        if event.error:
+            self._printer(f"[MCP] {event.operation} ({target}) error: {event.error}")
+        else:
+            self._printer(
+                f"[MCP] {event.operation} ({target}) -> "
+                f"{event.connected_count} connected, {event.tool_count} tool(s)."
+            )
+
     async def handle_line(self, raw_line: str) -> None:
         """Handle a slash command or send typed English/Tamil/Tanglish text."""
         line = raw_line.strip()
@@ -237,6 +268,14 @@ class LiveVoiceCLI:
         if cmd == "/wake":
             await self._manager.wake_up(reason="cli_command")
             return
+        if cmd == "/offline":
+            await self._manager.enter_offline_mode(reason="cli_command", pinned=True)
+            return
+        if cmd == "/online":
+            restored = await self._manager.switch_to_online_mode(reason="cli_command")
+            if not restored:
+                self._printer("[BRAIN] Cloud unreachable; staying in OFFLINE_MODE.")
+            return
         if cmd == "/mute":
             self._manager.muted = True
             self._printer("[MIC] Muted.")
@@ -252,7 +291,7 @@ class LiveVoiceCLI:
             self._printer(f"[AUDIO] EchoGuard mode: {next_mode}")
             return
         if cmd == "/flush":
-            await self._engine.send_audio_end()
+            await self._manager.active_engine.send_audio_end()
             self._printer("[MIC] Flushed audio turn.")
             return
         if cmd == "/tools":
@@ -366,6 +405,12 @@ class LiveVoiceCLI:
         if cmd == "/vision":
             await self._handle_vision_command(arg)
             return
+        if cmd == "/plugins":
+            await self._handle_plugins_command(arg)
+            return
+        if cmd == "/mcp":
+            await self._handle_mcp_command(arg)
+            return
         if cmd == "/lang":
             mode = arg.lower()
             if mode not in {"adaptive", "english", "tamil"}:
@@ -395,11 +440,13 @@ class LiveVoiceCLI:
             return
         if cmd == "/help":
             self._printer(
-                "Commands: /tools, /audit, /alerts, /notes, /dismiss [id], "
+                "Commands: /tools, /plugins [list|enable|disable|reload|tier], "
+                "/mcp [list|add|enable|disable|reconnect|remove|tier], /audit, "
+                "/alerts, /notes, /dismiss [id], "
                 "/memory [query], /incognito [on|off], /forget <query>, /consolidate, "
                 "/vision [on [target]|off|snap [target]|target <name>], "
-                "/approve (y), /deny (n), /sleep, /wake, /stop (or Enter while speaking), "
-                "/lang <adaptive|english|tamil>, /voice <id>, "
+                "/approve (y), /deny (n), /sleep, /wake, /offline, /online, "
+                "/stop (or Enter while speaking), /lang <adaptive|english|tamil>, /voice <id>, "
                 "/thinking <minimal|low|medium|high>, /mute, /unmute, /halfduplex, "
                 "/flush, /quit"
             )
@@ -462,6 +509,181 @@ class LiveVoiceCLI:
 
         self._printer("[VISION] Usage: /vision [on [target] | off | snap [target] | target <name>]")
 
+    async def _handle_plugins_command(self, arg: str) -> None:
+        pm = self._manager.plugin_manager
+        parts = arg.split()
+        sub = parts[0].lower() if parts else "list"
+
+        if sub == "list":
+            records = await pm.scan()
+            if not records:
+                self._printer(f"[PLUGINS] No plugins found in {pm.plugins_dir}")
+                return
+            self._printer(f"[PLUGINS] {len(records)} discovered ({pm.loaded_count()} loaded):")
+            for rec in records:
+                tool_names = ", ".join(t["name"] for t in rec.tools) or "none"
+                err = f" | ERROR: {rec.error}" if rec.error else ""
+                self._printer(
+                    f"  - {rec.plugin_id} v{rec.version} [{rec.status}, tier={rec.effective_tier}, "
+                    f"override={rec.tier_override}] tools=[{tool_names}]{err}"
+                )
+            return
+
+        if sub == "enable" and len(parts) >= 2:
+            try:
+                rec = await pm.enable_plugin(parts[1])
+                self._printer(
+                    f"[PLUGINS] '{rec.plugin_id}' status={rec.status}"
+                    + (f" ({rec.error})" if rec.error else "")
+                )
+            except KeyError as exc:
+                self._printer(f"[PLUGINS] {exc}")
+            return
+
+        if sub == "disable" and len(parts) >= 2:
+            rec = await pm.disable_plugin(parts[1])
+            self._printer(f"[PLUGINS] '{rec.plugin_id}' disabled.")
+            return
+
+        if sub == "reload":
+            if len(parts) >= 2:
+                try:
+                    rec = await pm.reload_plugin(parts[1])
+                    self._printer(
+                        f"[PLUGINS] Reloaded '{rec.plugin_id}' -> {rec.status}"
+                        + (f" ({rec.error})" if rec.error else "")
+                    )
+                except KeyError as exc:
+                    self._printer(f"[PLUGINS] {exc}")
+            else:
+                records = await pm.reload_all()
+                loaded_total = sum(1 for r in records if r.status == "loaded")
+                self._printer(f"[PLUGINS] Reloaded all ({loaded_total} loaded).")
+            return
+
+        if sub == "tier" and len(parts) >= 3:
+            try:
+                rec = await pm.set_tier_override(parts[1], parts[2])
+                self._printer(
+                    f"[PLUGINS] '{rec.plugin_id}' override={rec.tier_override}, "
+                    f"effective={rec.effective_tier}"
+                )
+            except (KeyError, ValueError) as exc:
+                self._printer(f"[PLUGINS] {exc}")
+            return
+
+        self._printer(
+            "[PLUGINS] Usage: /plugins [list | enable <id> | disable <id> | "
+            "reload [id] | tier <id> <default|safe|confirm|restricted>]"
+        )
+
+    async def _handle_mcp_command(self, arg: str) -> None:
+        mm = self._manager.mcp_manager
+        try:
+            parts = shlex.split(arg) if arg else []
+        except ValueError as exc:
+            self._printer(f"[MCP] Invalid arguments: {exc}")
+            return
+        sub = parts[0].lower() if parts else "list"
+
+        if sub == "list":
+            records = await mm.scan()
+            if not records:
+                self._printer(f"[MCP] No MCP servers configured ({mm.config_path}).")
+                return
+            self._printer(
+                f"[MCP] {len(records)} server(s) ({mm.connected_count()} connected, "
+                f"{mm.registered_tool_count()} tools):"
+            )
+            for rec in records:
+                err = f" | ERROR: {rec.error}" if rec.error else ""
+                self._printer(
+                    f"  - {rec.server_id} [{rec.transport} | {rec.status} | "
+                    f"tier={rec.risk_tier}] tools={rec.tool_count} ({rec.endpoint_summary}){err}"
+                )
+            return
+
+        if sub == "add" and len(parts) >= 4:
+            sid = parts[1]
+            transport = parts[2].lower()
+            try:
+                if transport == "stdio":
+                    cfg = MCPServerConfig(
+                        id=sid,
+                        transport="stdio",
+                        command=parts[3],
+                        args=parts[4:],
+                        enabled=True,
+                    )
+                elif transport in {"http", "streamable-http"}:
+                    cfg = MCPServerConfig(
+                        id=sid,
+                        transport="streamable-http",
+                        url=parts[3],
+                        enabled=True,
+                    )
+                else:
+                    self._printer("[MCP] Transport must be 'stdio' or 'http'.")
+                    return
+                rec = await mm.add_or_update_server(cfg)
+                self._printer(
+                    f"[MCP] Added '{rec.server_id}' ({rec.status}, {rec.tool_count} tool(s))"
+                    + (f" err={rec.error}" if rec.error else "")
+                )
+            except Exception as exc:
+                self._printer(f"[MCP] Add failed: {exc}")
+            return
+
+        if sub == "enable" and len(parts) >= 2:
+            try:
+                rec = await mm.enable_server(parts[1])
+                self._printer(f"[MCP] '{rec.server_id}' status={rec.status} tools={rec.tool_count}")
+            except KeyError as exc:
+                self._printer(f"[MCP] {exc}")
+            return
+
+        if sub == "disable" and len(parts) >= 2:
+            try:
+                rec = await mm.disable_server(parts[1])
+                self._printer(f"[MCP] '{rec.server_id}' disabled.")
+            except KeyError as exc:
+                self._printer(f"[MCP] {exc}")
+            return
+
+        if sub == "reconnect" and len(parts) >= 2:
+            try:
+                rec = await mm.reconnect_server(parts[1])
+                self._printer(f"[MCP] '{rec.server_id}' status={rec.status} tools={rec.tool_count}")
+            except KeyError as exc:
+                self._printer(f"[MCP] {exc}")
+            return
+
+        if sub == "reload":
+            records = await mm.reload_all()
+            self._printer(f"[MCP] Reloaded {len(records)} server(s).")
+            return
+
+        if sub == "remove" and len(parts) >= 2:
+            removed = await mm.remove_server(parts[1])
+            self._printer(
+                f"[MCP] Removed '{parts[1]}'." if removed else f"[MCP] '{parts[1]}' not found."
+            )
+            return
+
+        if sub == "tier" and len(parts) >= 3:
+            try:
+                rec = await mm.set_server_tier(parts[1], parts[2])
+                self._printer(f"[MCP] '{rec.server_id}' risk_tier={rec.risk_tier}")
+            except (KeyError, ValueError) as exc:
+                self._printer(f"[MCP] {exc}")
+            return
+
+        self._printer(
+            "[MCP] Usage: /mcp [list | add <id> stdio <cmd> [args...] | add <id> http <url> | "
+            "enable <id> | disable <id> | reconnect <id> | reload | remove <id> | "
+            "tier <id> <safe|confirm|restricted>]"
+        )
+
     async def _command_loop(self) -> None:
         assert self._cmd_queue is not None
         while self._running:
@@ -516,6 +738,8 @@ class LiveVoiceCLI:
             self._bus.subscribe(ReminderTriggeredEvent, self._on_reminder_triggered),
             self._bus.subscribe(MemoryUpdatedEvent, self._on_memory_updated),
             self._bus.subscribe(ScreenVisionStatusEvent, self._on_vision_status),
+            self._bus.subscribe(PluginsUpdatedEvent, self._on_plugins_updated),
+            self._bus.subscribe(MCPUpdatedEvent, self._on_mcp_updated),
         ]
 
         cmd_task: asyncio.Task[None] | None = None

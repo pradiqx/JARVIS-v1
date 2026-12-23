@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "servers": {
+    "filesystem_demo": {
+      "name": "Local Filesystem MCP",
+      "transport": "stdio",
+      "enabled": false,
+      "risk_tier": "confirm",
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem", "D:/JARVIS v1/data"],
+      "env": {},
+      "timeout_seconds": 30.0
+    },
+    "remote_http_demo": {
+      "name": "Remote Streamable HTTP MCP",
+      "transport": "streamable-http",
+      "enabled": false,
+      "risk_tier": "confirm",
+      "url": "https://example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_API_TOKEN}"
+      },
+      "timeout_seconds": 30.0
+    }
+  }
+}

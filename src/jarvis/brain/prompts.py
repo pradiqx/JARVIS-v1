@@ -110,7 +110,10 @@ def build_system_instruction(
             "confirmation before calling the tool, because JARVIS's built-in security gate "
             "automatically pauses, chimes, and collects explicit user approval before executing "
             "it. When a [SYSTEM ALERT] cue arrives for a finished timer, alarm, or reminder, "
-            "announce it briefly and warmly in the user's active language."
+            "announce it briefly and warmly in the user's active language. "
+            "Local Python plugins and external MCP servers (`mcp_*`) may also expose extra "
+            "tools dynamically when enabled; invoke any available tool when it matches the "
+            "user's request."
         )
     if include_sleep_tool:
         sections.append(

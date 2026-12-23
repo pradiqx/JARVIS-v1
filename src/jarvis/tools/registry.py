@@ -44,3 +44,12 @@ class ToolRegistry:
         if include_google_search:
             result.append(types.Tool(google_search=types.GoogleSearch()))
         return result
+
+    def build_ollama_tools(
+        self, *, allowed_names: set[str] | None = None
+    ) -> list[dict[str, object]]:
+        """Build Ollama /api/chat tool definitions, optionally filtered by allowed_names."""
+        tools = self.list_tools()
+        if allowed_names is not None:
+            tools = [tool for tool in tools if tool.name in allowed_names]
+        return [tool.to_ollama_declaration() for tool in tools]

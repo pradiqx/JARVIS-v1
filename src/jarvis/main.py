@@ -11,6 +11,8 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
+import httpx
+
 from jarvis import __version__
 from jarvis.audio import (
     AudioCapture,
@@ -46,6 +48,9 @@ class EnvCheckReport:
     cache_vars: dict[str, str]
     gemini_key_source: str = "missing"
     gemini_key_conflict: bool = False
+    ollama_reachable: bool = False
+    ollama_model_ready: bool = False
+    ollama_model: str = "qwen2.5:3b"
 
 
 async def _smoke_check_event_bus() -> bool:
@@ -59,6 +64,25 @@ async def _smoke_check_event_bus() -> bool:
     await bus.publish(SystemStartedEvent(version=__version__, source="check_env"))
     sub.unsubscribe()
     return received == [__version__]
+
+
+def _probe_ollama_status(base_url: str, target_model: str) -> tuple[bool, bool]:
+    """Check whether local Ollama daemon is responding and target_model is pulled."""
+    try:
+        resp = httpx.get(
+            f"{base_url.rstrip('/')}/api/tags",
+            timeout=httpx.Timeout(0.8),
+        )
+        if resp.status_code >= 400:
+            return False, False
+        payload = resp.json()
+        models = payload.get("models") or []
+        names = {str(m.get("name") or "").strip().lower() for m in models if isinstance(m, dict)}
+        want = target_model.strip().lower()
+        ready = want in names or any(name.startswith(f"{want}:") for name in names)
+        return True, ready
+    except Exception:
+        return False, False
 
 
 def run_env_check(settings: JarvisSettings | None = None) -> EnvCheckReport:
@@ -83,6 +107,11 @@ def run_env_check(settings: JarvisSettings | None = None) -> EnvCheckReport:
     }
 
     key_source, key_conflict = describe_gemini_key_source(cfg.env_file_path)
+    ollama_found = shutil.which("ollama") is not None
+    ollama_reachable, ollama_model_ready = _probe_ollama_status(
+        cfg.offline.ollama_base_url,
+        cfg.offline.ollama_model,
+    )
 
     report = EnvCheckReport(
         python_version=f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
@@ -93,7 +122,10 @@ def run_env_check(settings: JarvisSettings | None = None) -> EnvCheckReport:
         gemini_key_source=key_source,
         gemini_key_conflict=key_conflict,
         ffmpeg_found=shutil.which("ffmpeg") is not None,
-        ollama_found=shutil.which("ollama") is not None,
+        ollama_found=ollama_found,
+        ollama_reachable=ollama_reachable,
+        ollama_model_ready=ollama_model_ready,
+        ollama_model=cfg.offline.ollama_model,
         event_bus_ok=event_bus_ok,
         log_file=str(log_file),
         cache_vars=cache_vars,
@@ -126,6 +158,15 @@ def format_env_report(report: EnvCheckReport) -> str:
         src_txt = source_labels.get(report.gemini_key_source, report.gemini_key_source)
         conflict_txt = "; overrides differing os_env" if report.gemini_key_conflict else ""
         key_line = f"SET (redacted) [{src_txt}{conflict_txt}]"
+    if not report.ollama_found:
+        ollama_line = "NOT FOUND"
+    elif report.ollama_reachable and report.ollama_model_ready:
+        ollama_line = f"FOUND (daemon OK, {report.ollama_model} ready)"
+    elif report.ollama_reachable:
+        ollama_line = f"FOUND (daemon OK, {report.ollama_model} not pulled)"
+    else:
+        ollama_line = "FOUND (daemon not running)"
+
     lines = [
         f"JARVIS v{__version__} - Inch 1 Environment Check",
         f"  Python          : {report.python_version} ({py_status})",
@@ -133,7 +174,7 @@ def format_env_report(report: EnvCheckReport) -> str:
         f"  Log file        : {report.log_file}",
         f"  GEMINI_API_KEY  : {key_line}",
         f"  ffmpeg          : {'FOUND' if report.ffmpeg_found else 'NOT FOUND'}",
-        f"  ollama          : {'FOUND' if report.ollama_found else 'NOT FOUND'}",
+        f"  ollama          : {ollama_line}",
         f"  EventBus smoke  : {'OK' if report.event_bus_ok else 'FAIL'}",
         "  Cache Anchors   :",
     ]
@@ -354,6 +395,11 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Opt into Tier-3 screen vision streaming at startup for --live-cli.",
     )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Start pinned in local OFFLINE_MODE (Ollama + local STT/TTS, zero cloud calls).",
+    )
     return parser
 
 
@@ -417,6 +463,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 half_duplex=args.half_duplex,
                 text_only=args.text_only,
                 start_sleeping=True if args.start_sleeping else None,
+                start_offline=args.offline,
                 enable_vision=args.vision,
                 echo_guard_mode=echo_mode,
             )
@@ -434,6 +481,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             half_duplex=args.half_duplex,
             text_only=args.text_only,
             start_sleeping=True if args.start_sleeping else None,
+            start_offline=args.offline,
             enable_vision=args.vision,
             echo_guard_mode=echo_mode,
         )

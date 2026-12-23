@@ -286,6 +286,49 @@ async def test_live_cli_streams_mic_handles_commands_sleep_and_wake(
     assert cli.session_manager.vision_controller.enabled is False
     assert any("[VISION] OFF" in line for line in printed)
 
+    # Test Inch 13 /plugins slash commands (list, enable, tier, reload, disable)
+    from jarvis.config.settings import PROJECT_ROOT
+
+    cli.session_manager.plugin_manager._loader._plugins_dir = (PROJECT_ROOT / "plugins").resolve()
+    await cli.handle_line("/plugins list")
+    assert any("example_hello" in line for line in printed)
+    await cli.handle_line("/plugins enable example_hello")
+    assert cli.session_manager.tool_registry.get("hello_plugin_greet") is not None
+    await cli.handle_line("/plugins tier example_hello safe")
+    assert cli.session_manager.tool_registry.get("hello_plugin_greet").risk_tier.value == "safe"  # type: ignore[union-attr]
+    await cli.handle_line("/plugins reload example_hello")
+    assert any("Reloaded 'example_hello'" in line for line in printed)
+    await cli.handle_line("/plugins disable example_hello")
+    assert cli.session_manager.tool_registry.get("hello_plugin_greet") is None
+
+    # Test Inch 14 /mcp slash commands using a real stdio Python MCP server
+    mcp_script = tmp_path / "cli_mcp_server.py"
+    mcp_script.write_text(
+        "from mcp.server.mcpserver import MCPServer\n"
+        "s = MCPServer('cli-demo')\n"
+        "@s.tool()\n"
+        "def ping_cli(word: str = 'ok') -> str:\n"
+        "    return f'pong:{word}'\n"
+        "if __name__ == '__main__':\n"
+        "    s.run(transport='stdio')\n",
+        encoding="utf-8",
+    )
+    import sys
+
+    await cli.handle_line(f'/mcp add climcp stdio "{sys.executable}" "{mcp_script}"')
+    assert cli.session_manager.tool_registry.get("mcp_climcp_ping_cli") is not None
+    await cli.handle_line("/mcp list")
+    assert any("climcp" in line and "connected" in line for line in printed)
+    await cli.handle_line("/mcp tier climcp safe")
+    assert (
+        cli.session_manager.tool_registry.get("mcp_climcp_ping_cli").risk_tier.value  # type: ignore[union-attr]
+        == "safe"
+    )
+    await cli.handle_line("/mcp disable climcp")
+    assert cli.session_manager.tool_registry.get("mcp_climcp_ping_cli") is None
+    await cli.handle_line("/mcp remove climcp")
+    assert cli.session_manager.mcp_manager.get_server("climcp") is None
+
     confirm_task = asyncio.create_task(
         cli.session_manager.confirmation_broker.request_confirmation("demo_tool", "Demo summary")
     )

@@ -42,6 +42,49 @@ class MemoryListItem:
     timestamp: str = ""
 
 
+@dataclass(frozen=True)
+class PluginListItem:
+    """Normalized local plugin card displayed inside PluginMCPManager.qml."""
+
+    plugin_id: str
+    name: str
+    version: str
+    description: str
+    author: str
+    enabled: bool
+    status: str
+    requested_tier: str
+    tier_override: str
+    effective_tier: str
+    permissions_text: str
+    tools_summary: str
+    tool_count: int
+    error_message: str
+    plugin_dir: str
+
+
+@dataclass(frozen=True)
+class MCPServerListItem:
+    """Normalized MCP server card displayed inside PluginMCPManager.qml."""
+
+    server_id: str
+    name: str
+    transport: str
+    enabled: bool
+    status: str
+    risk_tier: str
+    endpoint_summary: str
+    tools_summary: str
+    tool_count: int
+    error_message: str
+    command_text: str
+    args_text: str
+    url_text: str
+    env_json: str
+    headers_json: str
+    timeout_seconds: float
+
+
 class TranscriptListModel(QtCore.QAbstractListModel):
     """QAbstractListModel supporting in-place streaming deltas and Tamil UTF-8 text."""
 
@@ -385,3 +428,196 @@ class AuditListModel(QtCore.QAbstractListModel):
     def entries(self) -> list[AuditEntry]:
         """Return shallow copy of displayed audit rows."""
         return list(self._entries)
+
+
+class PluginListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for discovered local Python plugins."""
+
+    PluginIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    NameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    VersionRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    DescriptionRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    AuthorRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    EnabledRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    StatusRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    RequestedTierRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    TierOverrideRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    EffectiveTierRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    PermissionsTextRole = QtCore.Qt.ItemDataRole.UserRole + 11
+    ToolsSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 12
+    ToolCountRole = QtCore.Qt.ItemDataRole.UserRole + 13
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 14
+    PluginDirRole = QtCore.Qt.ItemDataRole.UserRole + 15
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[PluginListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        """Number of discovered local plugins."""
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.PluginIdRole: QtCore.QByteArray(b"pluginId"),
+            self.NameRole: QtCore.QByteArray(b"name"),
+            self.VersionRole: QtCore.QByteArray(b"version"),
+            self.DescriptionRole: QtCore.QByteArray(b"description"),
+            self.AuthorRole: QtCore.QByteArray(b"author"),
+            self.EnabledRole: QtCore.QByteArray(b"enabled"),
+            self.StatusRole: QtCore.QByteArray(b"status"),
+            self.RequestedTierRole: QtCore.QByteArray(b"requestedTier"),
+            self.TierOverrideRole: QtCore.QByteArray(b"tierOverride"),
+            self.EffectiveTierRole: QtCore.QByteArray(b"effectiveTier"),
+            self.PermissionsTextRole: QtCore.QByteArray(b"permissionsText"),
+            self.ToolsSummaryRole: QtCore.QByteArray(b"toolsSummary"),
+            self.ToolCountRole: QtCore.QByteArray(b"toolCount"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+            self.PluginDirRole: QtCore.QByteArray(b"pluginDir"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        role_map = {
+            self.PluginIdRole: item.plugin_id,
+            self.NameRole: item.name,
+            self.VersionRole: item.version,
+            self.DescriptionRole: item.description,
+            self.AuthorRole: item.author,
+            self.EnabledRole: item.enabled,
+            self.StatusRole: item.status,
+            self.RequestedTierRole: item.requested_tier,
+            self.TierOverrideRole: item.tier_override,
+            self.EffectiveTierRole: item.effective_tier,
+            self.PermissionsTextRole: item.permissions_text,
+            self.ToolsSummaryRole: item.tools_summary,
+            self.ToolCountRole: item.tool_count,
+            self.ErrorMessageRole: item.error_message,
+            self.PluginDirRole: item.plugin_dir,
+        }
+        return role_map.get(role)
+
+    def set_items(self, items: list[PluginListItem]) -> None:
+        """Replace displayed plugin cards atomically."""
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[PluginListItem]:
+        """Return shallow copy of displayed plugin cards."""
+        return list(self._items)
+
+
+class MCPServerListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for configured stdio and streamable-http MCP servers."""
+
+    ServerIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    NameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    TransportRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    EnabledRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    StatusRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    RiskTierRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    EndpointSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    ToolsSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    ToolCountRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    CommandTextRole = QtCore.Qt.ItemDataRole.UserRole + 11
+    ArgsTextRole = QtCore.Qt.ItemDataRole.UserRole + 12
+    UrlTextRole = QtCore.Qt.ItemDataRole.UserRole + 13
+    EnvJsonRole = QtCore.Qt.ItemDataRole.UserRole + 14
+    HeadersJsonRole = QtCore.Qt.ItemDataRole.UserRole + 15
+    TimeoutSecondsRole = QtCore.Qt.ItemDataRole.UserRole + 16
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[MCPServerListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        """Number of configured MCP servers."""
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.ServerIdRole: QtCore.QByteArray(b"serverId"),
+            self.NameRole: QtCore.QByteArray(b"name"),
+            self.TransportRole: QtCore.QByteArray(b"transport"),
+            self.EnabledRole: QtCore.QByteArray(b"enabled"),
+            self.StatusRole: QtCore.QByteArray(b"status"),
+            self.RiskTierRole: QtCore.QByteArray(b"riskTier"),
+            self.EndpointSummaryRole: QtCore.QByteArray(b"endpointSummary"),
+            self.ToolsSummaryRole: QtCore.QByteArray(b"toolsSummary"),
+            self.ToolCountRole: QtCore.QByteArray(b"toolCount"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+            self.CommandTextRole: QtCore.QByteArray(b"commandText"),
+            self.ArgsTextRole: QtCore.QByteArray(b"argsText"),
+            self.UrlTextRole: QtCore.QByteArray(b"urlText"),
+            self.EnvJsonRole: QtCore.QByteArray(b"envJson"),
+            self.HeadersJsonRole: QtCore.QByteArray(b"headersJson"),
+            self.TimeoutSecondsRole: QtCore.QByteArray(b"timeoutSeconds"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        role_map = {
+            self.ServerIdRole: item.server_id,
+            self.NameRole: item.name,
+            self.TransportRole: item.transport,
+            self.EnabledRole: item.enabled,
+            self.StatusRole: item.status,
+            self.RiskTierRole: item.risk_tier,
+            self.EndpointSummaryRole: item.endpoint_summary,
+            self.ToolsSummaryRole: item.tools_summary,
+            self.ToolCountRole: item.tool_count,
+            self.ErrorMessageRole: item.error_message,
+            self.CommandTextRole: item.command_text,
+            self.ArgsTextRole: item.args_text,
+            self.UrlTextRole: item.url_text,
+            self.EnvJsonRole: item.env_json,
+            self.HeadersJsonRole: item.headers_json,
+            self.TimeoutSecondsRole: item.timeout_seconds,
+        }
+        return role_map.get(role)
+
+    def set_items(self, items: list[MCPServerListItem]) -> None:
+        """Replace displayed MCP server cards atomically."""
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[MCPServerListItem]:
+        """Return shallow copy of displayed MCP server cards."""
+        return list(self._items)

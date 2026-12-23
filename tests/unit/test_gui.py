@@ -33,6 +33,8 @@ from jarvis.core import (
 from jarvis.gui import (
     JarvisBridge,
     JarvisGuiApp,
+    MCPServerListItem,
+    PluginListItem,
     TranscriptListModel,
     build_orb_icon,
     create_qml_engine,
@@ -192,6 +194,17 @@ async def test_jarvis_bridge_events_confirmation_and_commands(
     await asyncio.sleep(0.02)
     assert settings.brain.language_mode == "english"
 
+    bridge.toggleOfflineMode()
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert mgr.state == AssistantState.OFFLINE_MODE
+    assert bridge.isOffline is True
+    bridge.toggleOfflineMode()
+    await asyncio.sleep(0.03)
+    qt_app.processEvents()
+    assert mgr.state == AssistantState.LISTENING
+    assert bridge.isOffline is False
+
     await mgr.go_to_sleep(reason="test")
     qt_app.processEvents()
     assert bridge.stateName == "sleeping"
@@ -219,6 +232,49 @@ def test_qml_orb_and_main_hud_load_cleanly_offscreen(
     bridge.transcript_model.add_transcript(
         speaker="jarvis", text="Vanakkam Sir! Chennai 30°C sunny.", language="ta-IN"
     )
+    bridge.plugin_model.set_items(
+        [
+            PluginListItem(
+                plugin_id="example_hello",
+                name="Example Hello Plugin",
+                version="0.1.0",
+                description="Bilingual greeting plugin",
+                author="JARVIS",
+                enabled=False,
+                status="disabled",
+                requested_tier="safe",
+                tier_override="default",
+                effective_tier="confirm",
+                permissions_text="plugin_data_dir",
+                tools_summary="hello_plugin_greet (confirm)",
+                tool_count=1,
+                error_message="",
+                plugin_dir=str(tmp_path / "plugins" / "example_hello"),
+            )
+        ]
+    )
+    bridge.mcp_model.set_items(
+        [
+            MCPServerListItem(
+                server_id="demo_mcp",
+                name="Demo MCP Server",
+                transport="stdio",
+                enabled=True,
+                status="connected",
+                risk_tier="confirm",
+                endpoint_summary="stdio: python demo.py",
+                tools_summary="mcp_demo_mcp_echo (confirm)",
+                tool_count=1,
+                error_message="",
+                command_text="python",
+                args_text="demo.py",
+                url_text="",
+                env_json="{}",
+                headers_json="{}",
+                timeout_seconds=30.0,
+            )
+        ]
+    )
 
     warnings: list[str] = []
     engine = create_qml_engine(bridge, warnings_sink=warnings)
@@ -241,15 +297,24 @@ def test_qml_orb_and_main_hud_load_cleanly_offscreen(
         assert orb_win.property("visible") is False
         assert hud_win.property("visible") is True
 
-        # Switch across all Command Center tabs (Memory, Audit, Settings, Live) cleanly
-        for tab_name in ("memory", "audit", "settings", "live"):
+        # Switch across all Command Center tabs and MCP sub-tab cleanly
+        for tab_name in ("memory", "audit", "plugins", "settings", "live"):
             bridge.setActiveTab(tab_name)
+            if tab_name == "plugins":
+                bridge.setPluginsSubTab("mcp")
+                qt_app.processEvents()
+                assert bridge.pluginsSubTab == "mcp"
+                bridge.setPluginsSubTab("plugins")
+                qt_app.processEvents()
+                assert bridge.pluginsSubTab == "plugins"
             qt_app.processEvents()
             assert bridge.activeTab == tab_name
 
-        # Vector icon generator produces non-empty QIcon
+        # Vector icon generator produces non-empty QIcon (including offline_mode amethyst state)
         icon = build_orb_icon("listening", vision_enabled=True)
+        offline_icon = build_orb_icon("offline_mode", vision_enabled=False)
         assert not icon.isNull()
+        assert not offline_icon.isNull()
         assert warnings == []
     finally:
         for obj in engine.rootObjects():
@@ -334,6 +399,16 @@ async def test_command_center_queue_memory_audit_and_settings(
     bridge = JarvisBridge(settings)
     bridge.attach(event_bus=bus, session_manager=mgr, loop=asyncio.get_running_loop())
 
+    async def _wait_until(predicate: Any, timeout_s: float = 1.5) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while asyncio.get_running_loop().time() < deadline:
+            qt_app.processEvents()
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        qt_app.processEvents()
+        assert predicate()
+
     # 1. Queued confirmations with redacted args formatting
     t1 = asyncio.create_task(
         mgr.confirmation_broker.request_confirmation(
@@ -351,44 +426,33 @@ async def test_command_center_queue_memory_audit_and_settings(
             arguments={"enabled": True},
         )
     )
-    await asyncio.sleep(0.03)
-    qt_app.processEvents()
-    assert bridge.pendingCount == 2
+    await _wait_until(lambda: bridge.pendingCount == 2)
     assert bridge.pendingToolName == "write_text_file"
     assert '"path": "a.txt"' in bridge.pendingArgumentsText
 
     bridge.resolveConfirmation(True)
-    await asyncio.sleep(0.02)
-    qt_app.processEvents()
+    await _wait_until(lambda: bridge.pendingCount == 1)
     assert await t1 == (True, "gui")
-    assert bridge.pendingCount == 1
     assert bridge.pendingToolName == "set_screen_vision"
 
     bridge.resolveConfirmation(False)
-    await asyncio.sleep(0.02)
-    qt_app.processEvents()
+    await _wait_until(lambda: not bridge.hasPendingConfirmation)
     assert await t2 == (False, "gui")
-    assert bridge.hasPendingConfirmation is False
 
     # 2. Memory Inspector CRUD & hybrid recall
     bridge.saveMemoryFact("personal", "home_city", "Madurai")
-    await asyncio.sleep(0.03)
-    qt_app.processEvents()
-    assert bridge.memory_model.count >= 1
-    assert any(item.title == "home_city" for item in bridge.memory_model.items())
+    await _wait_until(
+        lambda: any(item.title == "home_city" for item in bridge.memory_model.items())
+    )
 
     bridge.refreshMemory("Madurai")
-    await asyncio.sleep(0.03)
-    qt_app.processEvents()
-    assert bridge.memory_model.count >= 1
+    await _wait_until(lambda: bridge.memory_model.count >= 1)
 
     fact_id = bridge.memory_model.items()[0].record_id
     bridge.deleteMemoryItem(bridge.memory_model.items()[0].kind, fact_id)
-    await asyncio.sleep(0.03)
-    bridge.refreshMemory("")
-    await asyncio.sleep(0.03)
-    qt_app.processEvents()
-    assert all(item.title != "home_city" for item in bridge.memory_model.items())
+    await _wait_until(
+        lambda: all(item.title != "home_city" for item in bridge.memory_model.items())
+    )
 
     # 3. Audit Viewer filtering & counts
     mgr.audit_logger.record(
@@ -402,25 +466,92 @@ async def test_command_center_queue_memory_audit_and_settings(
         duration_ms=5.2,
     )
     bridge.refreshAudit("write_text", "confirm", "allowed")
-    await asyncio.sleep(0.03)
-    qt_app.processEvents()
-    assert bridge.audit_model.count == 1
+    await _wait_until(lambda: bridge.audit_model.count == 1)
     assert "Total: 1" in bridge.auditSummaryText
 
     # 4. Settings apply + saveDefaults YAML roundtrip
     bridge.applyBrainSettings("en-in-concierge-11", "tamil", "medium", "formal_butler", False)
     bridge.applyVisionSettings("active_window", "low", 0.5, False)
-    await asyncio.sleep(0.04)
+    saved_file = user_settings_path(settings)
+    await _wait_until(
+        lambda: (
+            settings.brain.voice_name == "en-in-concierge-11"
+            and settings.vision.default_target == "active_window"
+        )
+    )
     bridge.saveDefaults()
     qt_app.processEvents()
 
-    saved_file = user_settings_path(settings)
     assert saved_file.exists()
     reloaded = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     assert reloaded.brain.voice_name == "en-in-concierge-11"
     assert reloaded.brain.language_mode == "tamil"
     assert reloaded.vision.default_target == "active_window"
     assert reloaded.gui.orb_always_on_top is False
+
+    # 5. Plugins tab slots (discover, enable, tier override, reload, disable)
+    from jarvis.config.settings import PROJECT_ROOT
+
+    settings.plugins.plugins_dir = str((PROJECT_ROOT / "plugins").resolve())
+    mgr.plugin_manager._loader._plugins_dir = (PROJECT_ROOT / "plugins").resolve()
+    bridge.refreshPlugins()
+    await _wait_until(
+        lambda: any(
+            p.plugin_id == "example_hello" and not p.enabled for p in bridge.plugin_model.items()
+        )
+    )
+
+    bridge.togglePluginEnabled("example_hello", True)
+    await _wait_until(
+        lambda: any(
+            p.plugin_id == "example_hello"
+            and p.status == "loaded"
+            and p.effective_tier == "confirm"
+            for p in bridge.plugin_model.items()
+        )
+    )
+
+    bridge.setPluginTier("example_hello", "safe")
+    await _wait_until(
+        lambda: any(
+            p.plugin_id == "example_hello" and p.effective_tier == "safe"
+            for p in bridge.plugin_model.items()
+        )
+    )
+
+    bridge.reloadPlugins("example_hello")
+    await _wait_until(lambda: mgr.tool_registry.get("hello_plugin_greet") is not None)
+
+    bridge.togglePluginEnabled("example_hello", False)
+    await _wait_until(lambda: mgr.tool_registry.get("hello_plugin_greet") is None)
+
+    # 6. MCP Servers tab slots (add disabled, toggle tier, remove)
+    bridge.sendText("/mcp")
+    qt_app.processEvents()
+    assert bridge.activeTab == "plugins"
+    assert bridge.pluginsSubTab == "mcp"
+
+    bridge.saveMcpServer(
+        "demo_cli",
+        "Demo CLI MCP",
+        "streamable-http",
+        "",
+        "",
+        "https://mcp.example.com/mcp",
+        "{}",
+        '{"Authorization": "Bearer ${MCP_TOKEN}"}',
+        "confirm",
+        False,
+    )
+    await _wait_until(lambda: any(m.server_id == "demo_cli" for m in bridge.mcp_model.items()))
+    bridge.setMcpServerTier("demo_cli", "safe")
+    await _wait_until(
+        lambda: any(
+            m.server_id == "demo_cli" and m.risk_tier == "safe" for m in bridge.mcp_model.items()
+        )
+    )
+    bridge.removeMcpServer("demo_cli")
+    await _wait_until(lambda: all(m.server_id != "demo_cli" for m in bridge.mcp_model.items()))
 
     bridge.detach()
     await mgr.stop()
