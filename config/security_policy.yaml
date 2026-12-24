@@ -33,3 +33,6 @@ blocked_shell_patterns:
   - "clear-recyclebin"
   - "del /s /q c:\\"
   - "cipher /w:"
+
+# Optional per-tool ranking overrides ("safe" | "confirm" | "restricted" | "disabled")
+tool_tier_overrides: {}

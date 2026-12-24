@@ -6,6 +6,7 @@ from jarvis.security.confirmation import (
     ConfirmationBroker,
     ResolutionChannel,
 )
+from jarvis.security.dpapi_secrets import DPAPISecretStore
 from jarvis.security.path_guard import PathCheckResult, PathGuard
 from jarvis.security.policy_engine import SecurityPolicyEngine
 from jarvis.security.tiers import PolicyAction, PolicyDecision, RiskTier
@@ -15,6 +16,7 @@ __all__ = [
     "AuditEntry",
     "AuditLogger",
     "ConfirmationBroker",
+    "DPAPISecretStore",
     "PathCheckResult",
     "PathGuard",
     "PolicyAction",

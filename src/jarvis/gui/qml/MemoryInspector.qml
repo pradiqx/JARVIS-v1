@@ -6,6 +6,7 @@ Item {
     id: memRoot
 
     property bool showEditor: false
+    property bool showHistory: false
     property string selectedCategory: "general"
 
     readonly property var categoryOptions: ["general", "personal", "preference", "work", "routine"]
@@ -152,6 +153,187 @@ Item {
                     color: parent.hovered ? "#1D3044" : "#121E2D"
                     border.width: 1
                     border.color: "#27415C"
+                }
+            }
+        }
+
+        // History, Export & Import Backup toolbar
+        RowLayout {
+            Layout.fillWidth: true
+            spacing: 6
+
+            Button {
+                implicitHeight: 24
+                text: memRoot.showHistory
+                      ? "Hide History"
+                      : ("History (" + memoryHistoryModel.count + ")")
+                onClicked: {
+                    memRoot.showHistory = !memRoot.showHistory
+                    if (memRoot.showHistory) {
+                        jarvisBridge.refreshMemoryHistory()
+                    }
+                }
+                contentItem: Text {
+                    text: parent.text
+                    color: memRoot.showHistory ? "#04161F" : "#A9C9DF"
+                    font.pixelSize: 10
+                    font.bold: memRoot.showHistory
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: memRoot.showHistory ? "#00E5FF" : "#121E2D"
+                    border.width: 1
+                    border.color: "#27415C"
+                }
+            }
+
+            Item { Layout.fillWidth: true }
+
+            Button {
+                implicitHeight: 24
+                text: "Export JSON"
+                onClicked: jarvisBridge.exportMemoryBackup("")
+                contentItem: Text {
+                    text: parent.text
+                    color: "#7CFFC4"
+                    font.pixelSize: 10
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: parent.hovered ? "#163B2C" : "#0F261D"
+                    border.width: 1
+                    border.color: "#28664E"
+                }
+            }
+
+            Button {
+                implicitHeight: 24
+                text: "Import JSON"
+                onClicked: jarvisBridge.importMemoryBackup("")
+                contentItem: Text {
+                    text: parent.text
+                    color: "#9CD6EA"
+                    font.pixelSize: 10
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+                background: Rectangle {
+                    radius: 6
+                    color: parent.hovered ? "#193044" : "#111D2C"
+                    border.width: 1
+                    border.color: "#27415C"
+                }
+            }
+        }
+
+        // Collapsible Profile Revision History Panel
+        Rectangle {
+            Layout.fillWidth: true
+            visible: memRoot.showHistory
+            implicitHeight: historyCol.implicitHeight + 14
+            radius: 10
+            color: "#D00D1726"
+            border.width: 1
+            border.color: "#27415C"
+
+            ColumnLayout {
+                id: historyCol
+                anchors.fill: parent
+                anchors.margins: 7
+                spacing: 5
+
+                Text {
+                    text: "PROFILE FACT REVISION HISTORY"
+                    color: "#00E5FF"
+                    font.pixelSize: 10
+                    font.bold: true
+                    font.letterSpacing: 0.6
+                }
+
+                Text {
+                    visible: memoryHistoryModel.count === 0
+                    text: "No overwritten facts recorded yet."
+                    color: "#7B98B0"
+                    font.pixelSize: 11
+                }
+
+                ListView {
+                    Layout.fillWidth: true
+                    visible: memoryHistoryModel.count > 0
+                    implicitHeight: Math.min(150, Math.max(46, memoryHistoryModel.count * 48))
+                    clip: true
+                    spacing: 4
+                    model: memoryHistoryModel
+
+                    delegate: Rectangle {
+                        id: histRow
+                        required property int historyId
+                        required property string category
+                        required property string factKey
+                        required property string oldValue
+                        required property string newValue
+                        required property string changedAtUtc
+
+                        width: ListView.view.width
+                        height: 44
+                        radius: 7
+                        color: "#B80B1320"
+                        border.width: 1
+                        border.color: "#203349"
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 6
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 1
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: histRow.factKey + " [" + histRow.category + "]"
+                                    color: "#EAF5FB"
+                                    font.family: jarvisBridge.tamilFont
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    Layout.fillWidth: true
+                                    text: histRow.oldValue + " -> " + histRow.newValue
+                                    color: "#9DBAD0"
+                                    font.family: jarvisBridge.tamilFont
+                                    font.pixelSize: 10
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            Button {
+                                implicitWidth: 50
+                                implicitHeight: 24
+                                text: "Revert"
+                                onClicked: jarvisBridge.revertMemoryHistory(histRow.historyId)
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#FFE082"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 5
+                                    color: parent.hovered ? "#423010" : "#291E0B"
+                                    border.width: 1
+                                    border.color: "#806020"
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

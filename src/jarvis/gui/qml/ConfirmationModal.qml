@@ -73,7 +73,11 @@ Item {
                     Text {
                         id: tierLbl
                         anchors.centerIn: parent
-                        text: "TIER " + (modalRoot.isRestricted ? "3 · RESTRICTED" : "2 · CONFIRM")
+                        text: modalRoot.isRestricted
+                              ? ("TIER 3 · RESTRICTED" + (jarvisBridge.pendingTotalSteps > 1
+                                 ? (" · STEP " + jarvisBridge.pendingStep + "/" + jarvisBridge.pendingTotalSteps)
+                                 : ""))
+                              : "TIER 2 · CONFIRM"
                         color: modalRoot.tierColor
                         font.pixelSize: 10
                         font.bold: true
@@ -127,6 +131,28 @@ Item {
                 font.family: jarvisBridge.tamilFont
                 font.pixelSize: 12
                 wrapMode: Text.Wrap
+            }
+
+            Rectangle {
+                Layout.fillWidth: true
+                visible: jarvisBridge.pendingWarningMessage !== ""
+                implicitHeight: warnTxt.implicitHeight + 12
+                radius: 8
+                color: "#3A1118"
+                border.width: 1
+                border.color: "#FF5252"
+
+                Text {
+                    id: warnTxt
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    text: jarvisBridge.pendingWarningMessage
+                    color: "#FFC8CE"
+                    font.family: jarvisBridge.tamilFont
+                    font.pixelSize: 11
+                    font.bold: true
+                    wrapMode: Text.Wrap
+                }
             }
 
             // Formatted redacted tool arguments inspector
@@ -196,7 +222,9 @@ Item {
                 Button {
                     Layout.fillWidth: true
                     implicitHeight: 34
-                    text: "Approve (Y)"
+                    text: jarvisBridge.pendingTotalSteps > 1
+                          ? ("Confirm " + jarvisBridge.pendingStep + "/" + jarvisBridge.pendingTotalSteps + " (Y)")
+                          : "Approve (Y)"
                     onClicked: jarvisBridge.resolveConfirmation(true)
                     contentItem: Text {
                         text: parent.text

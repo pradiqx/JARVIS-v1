@@ -78,7 +78,7 @@ async def test_screen_vision_opt_in_streaming_and_sleep_auto_reset(
     assert engine.sent_tool_responses_list[-1][0].response["approved"] is False
     assert mgr.policy_engine.is_opted_in("screen_vision") is False
 
-    # 3. Approving set_screen_vision(enabled=True) -> enables vision, pushes initial frame + stream
+    # 3. Approving set_screen_vision(enabled=True) -> Tier 3 requires 2x confirmation + warning!
     task_approve = asyncio.create_task(
         engine.tool_cb(
             [
@@ -91,6 +91,10 @@ async def test_screen_vision_opt_in_streaming_and_sleep_auto_reset(
         )
     )
     await asyncio.sleep(0.05)
+    assert mgr.confirmation_broker.has_pending is True
+    await mgr.confirmation_broker.resolve(approved=True, channel="cli")
+    await asyncio.sleep(0.05)
+    assert mgr.confirmation_broker.has_pending is True
     await mgr.confirmation_broker.resolve(approved=True, channel="cli")
     await task_approve
     ok_resp = engine.sent_tool_responses_list[-1][0].response

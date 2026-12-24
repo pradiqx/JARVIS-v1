@@ -260,13 +260,15 @@ class AudioPlayback:
 
     async def _recover_stream(self) -> None:
         try:
+            if not self._running:
+                return
             logger.warning("audio_playback_recovering", reason="stream_finished_unexpectedly")
             self._close_stream()
             await asyncio.sleep(0.25)
             if not self._running:
                 return
             self._open_stream()
-            if self._event_bus is not None and self._device is not None:
+            if self._event_bus is not None and self._device is not None and self._running:
                 await self._event_bus.publish(
                     SystemAlertEvent(
                         level="info",
@@ -275,6 +277,9 @@ class AudioPlayback:
                     )
                 )
         except Exception as exc:
+            if not self._running or "not initialized" in str(exc).lower():
+                logger.debug("audio_playback_recovery_skipped_teardown", error=str(exc))
+                return
             logger.exception("audio_playback_recovery_failed")
             if self._event_bus is not None:
                 await self._event_bus.publish(

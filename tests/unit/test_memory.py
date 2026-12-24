@@ -197,3 +197,55 @@ async def test_memory_manager_incognito_and_targeted_forget(
     assert res.data["deleted_count"] == 1
     assert mgr.profile.get_fact("favorite_drink") is None
     assert mgr.profile.get_fact("editor") is not None
+
+
+async def test_profile_history_revert_vector_cache_and_backup_roundtrip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    mgr = MemoryManager(settings, embedder=_BilingualFakeEmbedder())
+
+    # 1. Overwriting a profile fact logs previous value in profile_history
+    await mgr.remember_fact(key="favorite_drink", value="Tea", category="preference")
+    await mgr.remember_fact(key="favorite_drink", value="Filter Coffee", category="preference")
+
+    hist = mgr.list_fact_history(key="favorite_drink")
+    assert len(hist) == 1
+    assert hist[0].old_value == "Tea"
+    assert hist[0].new_value == "Filter Coffee"
+
+    # 2. Vector matrix cache warms up and invalidates cleanly on upsert/revert
+    hits1 = await mgr.recall("coffee preference", limit=5)
+    assert hits1
+    assert len(mgr.semantic._vec_cache) >= 1
+
+    reverted = await mgr.revert_fact_history(hist[0].id)
+    assert reverted is not None
+    assert reverted.value == "Tea"
+    assert mgr.semantic._vec_cache == {}  # invalidated cleanly after mutation
+
+    # 3. JSON Export & Import backup round-trip into fresh DB
+    await mgr.remember_fact(key="home_city", value="Chennai", category="personal")
+    mgr.semantic.add_episode(
+        session_id="sess_backup",
+        summary="Reviewed Inch 16 security & memory features.",
+        topics=["inch16", "memory"],
+        turn_count=3,
+    )
+    backup_path = tmp_path / "data" / "memory_backup.json"
+    summary = await mgr.export_backup(backup_path)
+    assert summary["facts"] >= 2
+    assert summary["episodes"] >= 1
+    assert backup_path.exists()
+
+    restore_home = tmp_path / "restored"
+    restore_home.mkdir()
+    monkeypatch.setenv("JARVIS_HOME", str(restore_home))
+    settings2 = load_settings(env_file=restore_home / ".env", anchor_caches=False)
+    mgr2 = MemoryManager(settings2, embedder=_BilingualFakeEmbedder())
+    imp = await mgr2.import_backup(backup_path)
+    assert imp["facts_imported"] >= 2
+    assert imp["episodes_imported"] >= 1
+    city = mgr2.profile.get_fact("home_city")
+    assert city is not None and city.value == "Chennai"

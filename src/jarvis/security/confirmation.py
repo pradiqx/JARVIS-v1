@@ -61,6 +61,10 @@ class ConfirmationBroker:
         summary: str,
         risk_tier: RiskTier = RiskTier.CONFIRM,
         arguments: dict[str, Any] | None = None,
+        *,
+        step: int = 1,
+        total_steps: int = 1,
+        warning_message: str = "",
     ) -> tuple[bool, ResolutionChannel]:
         """Emit ConfirmationRequiredEvent and await user decision or timeout auto-deny."""
         loop = asyncio.get_running_loop()
@@ -81,6 +85,9 @@ class ConfirmationBroker:
                 risk_tier=risk_tier.value,
                 timeout_seconds=self._timeout_seconds,
                 arguments=dict(arguments or {}),
+                step=max(1, int(step)),
+                total_steps=max(1, int(total_steps)),
+                warning_message=warning_message,
                 source="security.confirmation",
             )
         )

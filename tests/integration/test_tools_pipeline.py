@@ -478,3 +478,124 @@ async def test_tool_executor_inch8_files_shell_and_ui_guardrails(
         "allowed",
         "denied_policy",
     ]
+
+
+async def test_custom_pc_control_ranking_tier3_double_confirm_and_persistence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.config import save_user_settings
+    from jarvis.core import ConfirmationRequiredEvent
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    bus = EventBus()
+    confirms: list[ConfirmationRequiredEvent] = []
+    bus.subscribe(ConfirmationRequiredEvent, lambda e: confirms.append(e))
+
+    registry = ToolRegistry()
+    registry.register(GetCurrentTimeTool())
+    write_tool = _MockWriteFileTool()
+    registry.register(write_tool)
+
+    policy = SecurityPolicyEngine(settings.security)
+    broker = ConfirmationBroker(event_bus=bus, timeout_seconds=3)
+    audit = AuditLogger(settings.db_path)
+    executor = ToolExecutor(
+        registry=registry,
+        policy_engine=policy,
+        confirmation_broker=broker,
+        audit_logger=audit,
+        event_bus=bus,
+        session_id="rank-sess",
+    )
+
+    # 1. Re-rank SAFE tool (get_current_time) to Tier 3 -> requires 2 confirmations + warnings!
+    policy.set_tool_tier_override("get_current_time", "restricted")
+    safe_target = str(tmp_path / "out.txt")
+
+    t_two_step = asyncio.create_task(
+        executor.execute_batch([ToolCallPayload(call_id="r1", name="get_current_time", args={})])
+    )
+    await asyncio.sleep(0.02)
+    assert len(confirms) == 1
+    assert confirms[0].step == 1 and confirms[0].total_steps == 2
+    assert "WARNING" in confirms[0].warning_message
+    await broker.resolve(approved=True, channel="gui")
+
+    await asyncio.sleep(0.02)
+    assert len(confirms) == 2
+    assert confirms[1].step == 2 and confirms[1].total_steps == 2
+    assert "FINAL WARNING" in confirms[1].warning_message
+    await broker.resolve(approved=True, channel="gui")
+
+    r_ok = await t_two_step
+    assert r_ok[0].response["success"] is True
+
+    # 2. Denying step 2 after approving step 1 aborts cleanly without executing
+    t_deny_step2 = asyncio.create_task(
+        executor.execute_batch([ToolCallPayload(call_id="r2", name="get_current_time", args={})])
+    )
+    await asyncio.sleep(0.02)
+    await broker.resolve(approved=True, channel="cli")
+    await asyncio.sleep(0.02)
+    await broker.resolve(approved=False, channel="cli")
+    assert (await t_deny_step2)[0].response["approved"] is False
+
+    # 3. Re-rank CONFIRM tool (mock_write_file) to Tier 1 SAFE -> executes without confirmation
+    policy.set_tool_tier_override("mock_write_file", "safe")
+    r_fast = await executor.execute_batch(
+        [
+            ToolCallPayload(
+                call_id="r3",
+                name="mock_write_file",
+                args={"path": safe_target, "content": "ok"},
+            )
+        ]
+    )
+    assert r_fast[0].response["success"] is True
+    assert write_tool.executed_paths == [safe_target]
+
+    # 4. Protected .env still blocked even when ranked Tier 1 SAFE!
+    r_blocked = await executor.execute_batch(
+        [
+            ToolCallPayload(
+                call_id="r4",
+                name="mock_write_file",
+                args={"path": str(tmp_path / ".env"), "content": "bad"},
+            )
+        ]
+    )
+    assert r_blocked[0].response.get("blocked_by_policy") is True
+
+    # 5. Disabled hides tool from Gemini & Ollama declarations + blocks execution
+    policy.set_tool_tier_override("mock_write_file", "disabled")
+    decls = registry.build_gemini_tools(
+        include_google_search=False, disabled_tools=policy.disabled_tool_names()
+    )[0].function_declarations
+    assert [d.name for d in (decls or [])] == ["get_current_time"]
+    ollama_tools = registry.build_ollama_tools(disabled_tools=policy.disabled_tool_names())
+    assert [t["function"]["name"] for t in ollama_tools] == ["get_current_time"]
+
+    # 6. Overrides persist across save_user_settings -> load_settings
+    save_user_settings(settings)
+    reloaded = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    assert reloaded.security.tool_tier_overrides["get_current_time"] == "restricted"
+    assert reloaded.security.tool_tier_overrides["mock_write_file"] == "disabled"
+
+    # 7. Untrusted external tools automatically carry untrusted source notice in ToolExecutor
+    class _FakeUntrustedTool(BaseTool):
+        name = "fake_ext_tool"
+        description = "Fake external tool"
+        risk_tier = RiskTier.SAFE
+        untrusted_external_output = True
+        server_id = "demo_ext"
+
+        async def execute(self, args: object) -> ToolResult:
+            return ToolResult(success=True, data={"payload": "ok"})
+
+    registry.register(_FakeUntrustedTool())
+    r_ext = await executor.execute_batch(
+        [ToolCallPayload(call_id="ext1", name="fake_ext_tool", args={})]
+    )
+    assert r_ext[0].response["_untrusted_external_source"] == "mcp:demo_ext"
+    assert "untrusted" in r_ext[0].response["_untrusted_notice"].lower()

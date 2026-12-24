@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from jarvis.security.audit_logger import sanitize_arguments
 from jarvis.security.tiers import RiskTier
-from jarvis.tools.base import BaseTool, ToolResult
+from jarvis.tools.base import BaseTool, ToolResult, sanitize_untrusted_text
 
 _SAFE_IDENT_RE = re.compile(r"[^a-z0-9_]+")
 MCPInvokeFn = Callable[[str, str, dict[str, Any]], Awaitable[Any]]
@@ -239,6 +239,7 @@ class MCPToolAdapter(BaseTool):
         )
         self.risk_tier = risk_tier
         self.timeout_seconds = float(timeout_seconds)
+        self.untrusted_external_output = True
         self._gemini_schema = _sanitize_gemini_schema(descriptor.input_schema)
         self.args_schema = _build_args_model_from_schema(tool_name, descriptor.input_schema)
 
@@ -273,4 +274,10 @@ class MCPToolAdapter(BaseTool):
         """Forward validated arguments to the connected MCP session and normalize result."""
         payload = args.model_dump(exclude_none=True)
         raw = await self._invoker(self._server_id, self._remote_name, payload)
-        return normalize_mcp_call_result(raw)
+        res = normalize_mcp_call_result(raw)
+        if not isinstance(res.data, dict):
+            return res
+        sanitized_data = {
+            k: sanitize_untrusted_text(v) if isinstance(v, str) else v for k, v in res.data.items()
+        }
+        return ToolResult(success=res.success, data=sanitized_data, error=res.error)

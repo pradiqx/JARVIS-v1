@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -35,6 +36,39 @@ class ProfileFact:
         }
 
 
+@dataclass(frozen=True)
+class ProfileHistoryEntry:
+    """Revision audit record emitted whenever an existing user_profile fact changes."""
+
+    id: int
+    fact_id: int
+    category: str
+    key: str
+    old_value: str
+    new_value: str
+    old_confidence: float
+    new_confidence: float
+    old_source: str
+    new_source: str
+    changed_at_utc: str
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize revision row for backup export or HUD display."""
+        return {
+            "id": self.id,
+            "fact_id": self.fact_id,
+            "category": self.category,
+            "key": self.key,
+            "old_value": self.old_value,
+            "new_value": self.new_value,
+            "old_confidence": self.old_confidence,
+            "new_confidence": self.new_confidence,
+            "old_source": self.old_source,
+            "new_source": self.new_source,
+            "changed_at_utc": self.changed_at_utc,
+        }
+
+
 def _row_to_fact(row: Any) -> ProfileFact:
     return ProfileFact(
         id=int(row["id"]),
@@ -48,12 +82,35 @@ def _row_to_fact(row: Any) -> ProfileFact:
     )
 
 
+def _row_to_history(row: Any) -> ProfileHistoryEntry:
+    return ProfileHistoryEntry(
+        id=int(row["id"]),
+        fact_id=int(row["fact_id"]),
+        category=str(row["category"]),
+        key=str(row["fact_key"]),
+        old_value=str(row["old_value"]),
+        new_value=str(row["new_value"]),
+        old_confidence=float(row["old_confidence"]),
+        new_confidence=float(row["new_confidence"]),
+        old_source=str(row["old_source"]),
+        new_source=str(row["new_source"]),
+        changed_at_utc=str(row["changed_at_utc"]),
+    )
+
+
 class ProfileStore:
     """CRUD store for structured user facts backed by user_profile + user_profile_fts."""
 
-    def __init__(self, db: MemoryDatabase, embedder: TextEmbedder | None = None) -> None:
+    def __init__(
+        self,
+        db: MemoryDatabase,
+        embedder: TextEmbedder | None = None,
+        *,
+        on_change: Callable[[], None] | None = None,
+    ) -> None:
         self._db = db
         self._embedder = embedder
+        self._on_change = on_change
 
     def upsert_fact(
         self,
@@ -79,13 +136,43 @@ class ProfileStore:
 
         with self._db.connect() as conn:
             existing = conn.execute(
-                "SELECT id, created_at_utc FROM user_profile WHERE fact_key = ?",
+                """
+                SELECT id, category, fact_value, confidence, source, created_at_utc
+                FROM user_profile
+                WHERE fact_key = ?
+                """,
                 (clean_key,),
             ).fetchone()
 
             if existing is not None:
                 fact_id = int(existing["id"])
                 created_at = str(existing["created_at_utc"])
+                old_cat = str(existing["category"])
+                old_val = str(existing["fact_value"])
+                old_conf = float(existing["confidence"])
+                old_src = str(existing["source"])
+                if old_val != clean_val or old_cat != clean_cat:
+                    conn.execute(
+                        """
+                        INSERT INTO profile_history (
+                            fact_id, category, fact_key, old_value, new_value,
+                            old_confidence, new_confidence, old_source, new_source,
+                            changed_at_utc
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            fact_id,
+                            old_cat,
+                            clean_key,
+                            old_val,
+                            clean_val,
+                            old_conf,
+                            conf,
+                            old_src,
+                            source,
+                            now_iso,
+                        ),
+                    )
                 conn.execute(
                     """
                     UPDATE user_profile
@@ -126,6 +213,9 @@ class ProfileStore:
                 """,
                 (fact_id, clean_cat, clean_key, clean_val),
             )
+
+        if self._on_change is not None:
+            self._on_change()
 
         return ProfileFact(
             id=fact_id,
@@ -182,7 +272,54 @@ class ProfileStore:
         with self._db.connect() as conn:
             conn.execute("DELETE FROM user_profile_fts WHERE fact_id = ?", (fact_id,))
             cur = conn.execute("DELETE FROM user_profile WHERE id = ?", (fact_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted and self._on_change is not None:
+            self._on_change()
+        return deleted
+
+    def list_history(self, *, key: str | None = None, limit: int = 30) -> list[ProfileHistoryEntry]:
+        """Return recent profile revision entries, optionally filtered by key."""
+        params: list[Any] = []
+        where = ""
+        if key and key.strip():
+            where = "WHERE fact_key = ? COLLATE NOCASE"
+            params.append(" ".join(key.split()).strip())
+        params.append(max(1, limit))
+        with self._db.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT id, fact_id, category, fact_key, old_value, new_value,
+                       old_confidence, new_confidence, old_source, new_source,
+                       changed_at_utc
+                FROM profile_history
+                {where}
+                ORDER BY id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+        return [_row_to_history(row) for row in rows]
+
+    def revert_history(self, history_id: int) -> ProfileFact | None:
+        """Restore a previous fact value/category recorded in profile_history."""
+        with self._db.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT id, fact_id, category, fact_key, old_value, old_confidence
+                FROM profile_history
+                WHERE id = ?
+                """,
+                (history_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return self.upsert_fact(
+            key=str(row["fact_key"]),
+            value=str(row["old_value"]),
+            category=str(row["category"]),
+            confidence=float(row["old_confidence"]),
+            source=f"revert:#{int(row['id'])}",
+        )
 
     def delete_by_key(self, key: str) -> bool:
         """Delete a profile fact by key (case-insensitive); returns True if deleted."""

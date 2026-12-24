@@ -140,3 +140,30 @@ offline:
   max_history_turns: 12
   max_tool_rounds: 4
 
+browser:
+  enabled: true
+  preferred_browser: "auto"
+  cdp_port: 9222
+  headless: false
+  allow_local_urls: false
+  profile_dir: "data/browser_profile"
+  navigation_timeout_seconds: 20.0
+  max_dom_nodes: 50
+
+connectors:
+  config_filename: "connectors.json"
+  state_filename: "connectors_state.json"
+  request_timeout_seconds: 20.0
+  auto_load_on_startup: true
+
+workflows:
+  config_filename: "workflows.json"
+  poll_interval_seconds: 1.0
+  monitor_poll_seconds: 2.0
+  default_cooldown_seconds: 60
+  quiet_hours_start: "23:00"
+  quiet_hours_end: "07:00"
+  ai_provider: "auto"
+  auto_start_scheduler: true
+  max_runs_history: 200
+

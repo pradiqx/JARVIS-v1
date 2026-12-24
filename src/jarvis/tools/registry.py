@@ -35,10 +35,18 @@ class ToolRegistry:
         """Return sorted list of registered tool names."""
         return sorted(self._tools)
 
-    def build_gemini_tools(self, *, include_google_search: bool = True) -> list[types.Tool]:
+    def build_gemini_tools(
+        self,
+        *,
+        include_google_search: bool = True,
+        disabled_tools: set[str] | None = None,
+    ) -> list[types.Tool]:
         """Build the list of Gemini Live Tool definitions for session setup/update."""
+        disabled = disabled_tools or set()
         result: list[types.Tool] = []
-        declarations = [tool.to_gemini_declaration() for tool in self.list_tools()]
+        declarations = [
+            tool.to_gemini_declaration() for tool in self.list_tools() if tool.name not in disabled
+        ]
         if declarations:
             result.append(types.Tool(function_declarations=declarations))
         if include_google_search:
@@ -46,10 +54,14 @@ class ToolRegistry:
         return result
 
     def build_ollama_tools(
-        self, *, allowed_names: set[str] | None = None
+        self,
+        *,
+        allowed_names: set[str] | None = None,
+        disabled_tools: set[str] | None = None,
     ) -> list[dict[str, object]]:
-        """Build Ollama /api/chat tool definitions, optionally filtered by allowed_names."""
-        tools = self.list_tools()
+        """Build Ollama /api/chat tool definitions, optionally filtered by allowed/disabled sets."""
+        disabled = disabled_tools or set()
+        tools = [tool for tool in self.list_tools() if tool.name not in disabled]
         if allowed_names is not None:
             tools = [tool for tool in tools if tool.name in allowed_names]
         return [tool.to_ollama_declaration() for tool in tools]

@@ -11,15 +11,19 @@ from jarvis.config.settings import SecurityPolicyConfig
 _PROTECTED_FILENAMES = frozenset(
     {
         ".env",
+        "secrets.dpapi",
         "security_policy.yaml",
         "mcp_servers.json",
+        "connectors.json",
+        "connectors_state.json",
+        "workflows.json",
         "jarvis_memory.db",
         "jarvis_memory.db-wal",
         "jarvis_memory.db-shm",
     }
 )
 _PROTECTED_SUFFIXES = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx"})
-_PROTECTED_DIRS = frozenset({".git", ".ssh", ".gnupg", ".venv"})
+_PROTECTED_DIRS = frozenset({".git", ".ssh", ".gnupg", ".venv", "browser_profile"})
 
 
 def _norm_resolved(path: Path) -> Path:

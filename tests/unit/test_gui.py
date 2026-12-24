@@ -31,6 +31,8 @@ from jarvis.core import (
     TranscriptEvent,
 )
 from jarvis.gui import (
+    CustomConnectorListItem,
+    GalleryPresetListItem,
     JarvisBridge,
     JarvisGuiApp,
     MCPServerListItem,
@@ -275,6 +277,50 @@ def test_qml_orb_and_main_hud_load_cleanly_offscreen(
             )
         ]
     )
+    bridge.gallery_model.set_items(
+        [
+            GalleryPresetListItem(
+                preset_id="github",
+                name="GitHub",
+                kind="native",
+                category="Developer",
+                description="GitHub REST connector",
+                docs_hint="PAT",
+                enabled=True,
+                configured=True,
+                missing_summary="",
+                secret_fields_json='[{"key":"GITHUB_TOKEN","label":"Token","required":true,"is_secret":true,"placeholder":"","has_value":true,"value":""}]',
+                supports_oauth=False,
+                oauth_connected=False,
+                tools_summary="conn_github_list_repos",
+                tool_count=1,
+                mcp_server_id="",
+                mcp_installed=False,
+                mcp_status="",
+                error_message="",
+            )
+        ]
+    )
+    bridge.rest_connector_model.set_items(
+        [
+            CustomConnectorListItem(
+                connector_id="demo_api",
+                name="Demo REST",
+                description="Sample API",
+                base_url="https://api.example.com",
+                enabled=True,
+                allow_local=False,
+                risk_tier="auto",
+                secret_keys_summary="DEMO_KEY",
+                missing_summary="",
+                actions_count=1,
+                tools_summary="conn_demo_api_ping",
+                tool_count=1,
+                error_message="",
+                config_json='{"id":"demo_api","name":"Demo REST","base_url":"https://api.example.com","actions":[]}',
+            )
+        ]
+    )
 
     warnings: list[str] = []
     engine = create_qml_engine(bridge, warnings_sink=warnings)
@@ -297,16 +343,14 @@ def test_qml_orb_and_main_hud_load_cleanly_offscreen(
         assert orb_win.property("visible") is False
         assert hud_win.property("visible") is True
 
-        # Switch across all Command Center tabs and MCP sub-tab cleanly
-        for tab_name in ("memory", "audit", "plugins", "settings", "live"):
+        # Switch across all Command Center tabs and MCP/Gallery/REST sub-tabs cleanly
+        for tab_name in ("memory", "workflows", "audit", "plugins", "settings", "live"):
             bridge.setActiveTab(tab_name)
             if tab_name == "plugins":
-                bridge.setPluginsSubTab("mcp")
-                qt_app.processEvents()
-                assert bridge.pluginsSubTab == "mcp"
-                bridge.setPluginsSubTab("plugins")
-                qt_app.processEvents()
-                assert bridge.pluginsSubTab == "plugins"
+                for sub in ("mcp", "gallery", "rest", "plugins"):
+                    bridge.setPluginsSubTab(sub)
+                    qt_app.processEvents()
+                    assert bridge.pluginsSubTab == sub
             qt_app.processEvents()
             assert bridge.activeTab == tab_name
 
@@ -552,6 +596,72 @@ async def test_command_center_queue_memory_audit_and_settings(
     )
     bridge.removeMcpServer("demo_cli")
     await _wait_until(lambda: all(m.server_id != "demo_cli" for m in bridge.mcp_model.items()))
+
+    # 6b. Gallery & Custom REST Builder bridge slots & slash commands
+    bridge.sendText("/gallery")
+    qt_app.processEvents()
+    assert bridge.activeTab == "plugins"
+    assert bridge.pluginsSubTab == "gallery"
+    assert len(bridge.gallery_model.items()) >= 6
+
+    bridge.configureGallerySecret("github", '{"GITHUB_TOKEN":"ghp_gui_test"}', True)
+    await _wait_until(lambda: mgr.tool_registry.get("conn_github_list_repos") is not None)
+    bridge.toggleGalleryPreset("github", False)
+    await _wait_until(lambda: mgr.tool_registry.get("conn_github_list_repos") is None)
+
+    bridge.sendText("/rest")
+    qt_app.processEvents()
+    assert bridge.pluginsSubTab == "rest"
+    rest_cfg = '{"id":"gui_api","name":"GUI API","base_url":"http://127.0.0.1:8888","allow_local":true,"default_headers":{"X-Key":"${GUI_KEY}"},"actions":[{"id":"status","method":"GET","path":"/status","params":[]}]}'
+    bridge.saveRestConnector(rest_cfg, '{"GUI_KEY":"gui-secret"}')
+    await _wait_until(lambda: mgr.tool_registry.get("conn_gui_api_status") is not None)
+    bridge.toggleRestConnector("gui_api", False)
+    await _wait_until(lambda: mgr.tool_registry.get("conn_gui_api_status") is None)
+    bridge.removeRestConnector("gui_api")
+    await _wait_until(lambda: len(bridge.rest_connector_model.items()) == 0)
+
+    # 6c. Scheduled Workflows HUD tab & bridge slots
+    bridge.sendText("/workflows")
+    qt_app.processEvents()
+    assert bridge.activeTab == "workflows"
+    assert len(bridge.workflowTemplates) == 5
+
+    bridge.installWorkflowTemplate("pomodoro_focus_break")
+    await _wait_until(
+        lambda: any(w.workflow_id == "pomodoro_focus_break" for w in bridge.workflow_model.items())
+    )
+    bridge.setWorkflowUnattended("pomodoro_focus_break", True)
+    await _wait_until(
+        lambda: any(
+            w.workflow_id == "pomodoro_focus_break" and w.allow_unattended_tier2
+            for w in bridge.workflow_model.items()
+        )
+    )
+    bridge.runWorkflowNow("pomodoro_focus_break")
+    await _wait_until(
+        lambda: any(
+            r.workflow_id == "pomodoro_focus_break" for r in bridge.workflow_run_model.items()
+        )
+    )
+    bridge.removeWorkflow("pomodoro_focus_break")
+    await _wait_until(
+        lambda: all(w.workflow_id != "pomodoro_focus_break" for w in bridge.workflow_model.items())
+    )
+
+    # 7. Custom PC Control Risk Ranking, DPAPI Key & Memory Backup slots
+    bridge.refreshToolRisks("time")
+    qt_app.processEvents()
+    assert any(t.tool_name == "get_current_time" for t in bridge.tool_risk_model.items())
+
+    bridge.setToolRiskTier("get_current_time", "restricted")
+    await _wait_until(
+        lambda: mgr.policy_engine.get_tool_tier_override("get_current_time") == "restricted"
+    )
+    bridge.resetToolRiskTiers()
+    await _wait_until(lambda: mgr.policy_engine.get_tool_tier_override("get_current_time") is None)
+
+    bridge.exportMemoryBackup("")
+    await _wait_until(lambda: (tmp_path / "data" / "memory_backup.json").exists())
 
     bridge.detach()
     await mgr.stop()

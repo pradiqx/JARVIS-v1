@@ -25,6 +25,7 @@ from jarvis.core.events import (
     AssistantStateChangedEvent,
     ConfirmationRequiredEvent,
     ConfirmationResponseEvent,
+    ConnectorsUpdatedEvent,
     InterruptPlaybackEvent,
     MCPUpdatedEvent,
     MemoryUpdatedEvent,
@@ -36,6 +37,7 @@ from jarvis.core.events import (
     ToolResultEvent,
     TranscriptEvent,
     WakeWordDetectedEvent,
+    WorkflowTriggeredEvent,
 )
 from jarvis.mcp_client import MCPServerConfig
 
@@ -170,8 +172,11 @@ class LiveVoiceCLI:
 
     def _on_confirmation_required(self, event: ConfirmationRequiredEvent) -> None:
         self._close_open_transcript_line()
+        step_tag = f" STEP {event.step}/{event.total_steps}" if event.total_steps > 1 else ""
+        if event.warning_message:
+            self._printer(f"[WARNING{step_tag}] {event.warning_message}")
         self._printer(
-            f"[APPROVAL REQUIRED] ({event.risk_tier}) {event.summary} | "
+            f"[APPROVAL REQUIRED{step_tag}] ({event.risk_tier}) {event.summary} | "
             f"Type y/n (/approve, /deny) or say 'yes approve' / 'no cancel' "
             f"({event.timeout_seconds}s timeout)"
         )
@@ -230,6 +235,22 @@ class LiveVoiceCLI:
                 f"[MCP] {event.operation} ({target}) -> "
                 f"{event.connected_count} connected, {event.tool_count} tool(s)."
             )
+
+    def _on_connectors_updated(self, event: ConnectorsUpdatedEvent) -> None:
+        target = event.connector_id or "all"
+        if event.error:
+            self._printer(f"[CONNECTORS] {event.operation} ({target}) error: {event.error}")
+        else:
+            self._printer(
+                f"[CONNECTORS] {event.operation} ({target}) -> {event.tool_count} active tool(s)."
+            )
+
+    def _on_workflow_triggered(self, event: WorkflowTriggeredEvent) -> None:
+        self._close_open_transcript_line()
+        self._printer(
+            f"[WORKFLOW] {event.workflow_name} ({event.trigger_source}) -> "
+            f"{event.status}: {event.summary}"
+        )
 
     async def handle_line(self, raw_line: str) -> None:
         """Handle a slash command or send typed English/Tamil/Tanglish text."""
@@ -411,6 +432,23 @@ class LiveVoiceCLI:
         if cmd == "/mcp":
             await self._handle_mcp_command(arg)
             return
+        if cmd == "/gallery":
+            await self._handle_gallery_command(arg)
+            return
+        if cmd == "/rest":
+            await self._handle_rest_command(arg)
+            return
+        if cmd == "/workflows":
+            await self._handle_workflows_command(arg)
+            return
+        if cmd == "/browser":
+            st = self._manager.browser_manager.status()
+            self._printer(
+                f"[BROWSER] enabled={st['enabled']} port={st['cdp_port']} "
+                f"headless={st['headless']} running={st['managed_process_running']} "
+                f"playwright={st['playwright_available']} profile={st['profile_dir']}"
+            )
+            return
         if cmd == "/lang":
             mode = arg.lower()
             if mode not in {"adaptive", "english", "tamil"}:
@@ -441,8 +479,10 @@ class LiveVoiceCLI:
         if cmd == "/help":
             self._printer(
                 "Commands: /tools, /plugins [list|enable|disable|reload|tier], "
-                "/mcp [list|add|enable|disable|reconnect|remove|tier], /audit, "
-                "/alerts, /notes, /dismiss [id], "
+                "/mcp [list|add|enable|disable|reconnect|remove|tier], "
+                "/gallery [list|enable|disable|install], /rest [list|toggle|remove], "
+                "/workflows [list|templates|install|enable|disable|run|remove|history], /browser, "
+                "/audit, /alerts, /notes, /dismiss [id], "
                 "/memory [query], /incognito [on|off], /forget <query>, /consolidate, "
                 "/vision [on [target]|off|snap [target]|target <name>], "
                 "/approve (y), /deny (n), /sleep, /wake, /offline, /online, "
@@ -575,6 +615,152 @@ class LiveVoiceCLI:
         self._printer(
             "[PLUGINS] Usage: /plugins [list | enable <id> | disable <id> | "
             "reload [id] | tier <id> <default|safe|confirm|restricted>]"
+        )
+
+    async def _handle_gallery_command(self, arg: str) -> None:
+        cm = self._manager.connector_manager
+        parts = arg.split()
+        sub = parts[0].lower() if parts else "list"
+        if sub == "list":
+            rows = cm.list_gallery_statuses()
+            self._printer(f"[GALLERY] {len(rows)} presets:")
+            for r in rows:
+                state = "enabled" if r["enabled"] else "off"
+                self._printer(
+                    f"  - {r['id']} ({r['kind']}/{r['category']}) [{state}, "
+                    f"configured={r['configured']}, tools={r['tool_count']}]"
+                )
+            return
+        if sub == "enable" and len(parts) >= 2:
+            try:
+                res = await cm.toggle_gallery_preset(parts[1], True)
+                self._printer(
+                    f"[GALLERY] '{res['id']}' enabled={res['enabled']} tools={res['tool_count']}"
+                )
+            except Exception as exc:
+                self._printer(f"[GALLERY] {exc}")
+            return
+        if sub == "disable" and len(parts) >= 2:
+            try:
+                res = await cm.toggle_gallery_preset(parts[1], False)
+                self._printer(f"[GALLERY] '{res['id']}' enabled={res['enabled']}")
+            except Exception as exc:
+                self._printer(f"[GALLERY] {exc}")
+            return
+        if sub == "install" and len(parts) >= 2:
+            try:
+                res = await cm.install_mcp_preset(parts[1])
+                self._printer(
+                    f"[GALLERY] Installed MCP preset '{res['id']}' status={res['mcp_status']}"
+                )
+            except Exception as exc:
+                self._printer(f"[GALLERY] {exc}")
+            return
+        self._printer(
+            "[GALLERY] Usage: /gallery [list | enable <id> | disable <id> | install <id>]"
+        )
+
+    async def _handle_rest_command(self, arg: str) -> None:
+        cm = self._manager.connector_manager
+        parts = arg.split()
+        sub = parts[0].lower() if parts else "list"
+        if sub == "list":
+            records = cm.list_custom_connectors()
+            if not records:
+                self._printer("[REST] No custom REST connectors configured.")
+                return
+            self._printer(f"[REST] {len(records)} custom connector(s):")
+            for r in records:
+                self._printer(
+                    f"  - {r.id} ({r.name}) enabled={r.enabled} allow_local={r.allow_local} "
+                    f"base={r.base_url} tools={list(r.tool_names)}"
+                )
+            return
+        if sub == "toggle" and len(parts) >= 3:
+            en = parts[2].lower() in {"on", "true", "1", "enable"}
+            try:
+                rec = await cm.toggle_custom_connector(parts[1], en)
+                self._printer(
+                    f"[REST] '{rec.id}' enabled={rec.enabled} tools={list(rec.tool_names)}"
+                )
+            except Exception as exc:
+                self._printer(f"[REST] {exc}")
+            return
+        if sub == "remove" and len(parts) >= 2:
+            removed = await cm.remove_custom_connector(parts[1])
+            self._printer(f"[REST] Remove '{parts[1]}': {removed}")
+            return
+        self._printer("[REST] Usage: /rest [list | toggle <id> <on|off> | remove <id>]")
+
+    async def _handle_workflows_command(self, arg: str) -> None:
+        we = self._manager.workflow_engine
+        parts = arg.split()
+        sub = parts[0].lower() if parts else "list"
+        if sub == "list":
+            items = we.list_workflows()
+            if not items:
+                self._printer("[WORKFLOWS] No workflows configured. Run `/workflows templates`.")
+                return
+            self._printer(f"[WORKFLOWS] {len(items)} workflow(s) ({we.enabled_count()} active):")
+            for w in items:
+                state = "ON" if w.enabled else "OFF"
+                self._printer(
+                    f"  - {w.id} ({w.name}) [{state}, next={w.next_run_local}, "
+                    f"last={w.last_status}] {w.trigger_summary}"
+                )
+            return
+        if sub == "templates":
+            tpls = we.list_templates()
+            self._printer(f"[WORKFLOWS] {len(tpls)} starter templates:")
+            for t in tpls:
+                self._printer(f"  - {t.id} [{t.category}]: {t.description}")
+            return
+        if sub == "install" and len(parts) >= 2:
+            try:
+                snap = await we.install_template(parts[1], enabled=True)
+                self._printer(
+                    f"[WORKFLOWS] Installed '{snap.id}' "
+                    f"(enabled={snap.enabled}, next={snap.next_run_local})."
+                )
+            except Exception as exc:
+                self._printer(f"[WORKFLOWS] {exc}")
+            return
+        if sub in {"enable", "disable"} and len(parts) >= 2:
+            try:
+                snap = await we.toggle_workflow(parts[1], sub == "enable")
+                self._printer(
+                    f"[WORKFLOWS] '{snap.id}' enabled={snap.enabled} next={snap.next_run_local}"
+                )
+            except Exception as exc:
+                self._printer(f"[WORKFLOWS] {exc}")
+            return
+        if sub == "run" and len(parts) >= 2:
+            try:
+                rec = await we.run_now(parts[1])
+                self._printer(
+                    f"[WORKFLOWS] Run #{rec.id} {rec.workflow_id} -> {rec.status}: {rec.summary}"
+                )
+            except Exception as exc:
+                self._printer(f"[WORKFLOWS] {exc}")
+            return
+        if sub == "remove" and len(parts) >= 2:
+            ok = await we.remove_workflow(parts[1])
+            self._printer(f"[WORKFLOWS] Remove '{parts[1]}': {ok}")
+            return
+        if sub == "history":
+            wf_filter = parts[1] if len(parts) >= 2 else None
+            runs = we.recent_runs(workflow_id=wf_filter, limit=15)
+            if not runs:
+                self._printer("[WORKFLOWS] No workflow runs recorded yet.")
+                return
+            for r in runs:
+                self._printer(
+                    f"  #{r.id} [{r.status}] {r.workflow_id} ({r.trigger_source}): {r.summary}"
+                )
+            return
+        self._printer(
+            "[WORKFLOWS] Usage: /workflows [list | templates | install <id> | "
+            "enable <id> | disable <id> | run <id> | remove <id> | history [id]]"
         )
 
     async def _handle_mcp_command(self, arg: str) -> None:
@@ -740,6 +926,8 @@ class LiveVoiceCLI:
             self._bus.subscribe(ScreenVisionStatusEvent, self._on_vision_status),
             self._bus.subscribe(PluginsUpdatedEvent, self._on_plugins_updated),
             self._bus.subscribe(MCPUpdatedEvent, self._on_mcp_updated),
+            self._bus.subscribe(ConnectorsUpdatedEvent, self._on_connectors_updated),
+            self._bus.subscribe(WorkflowTriggeredEvent, self._on_workflow_triggered),
         ]
 
         cmd_task: asyncio.Task[None] | None = None

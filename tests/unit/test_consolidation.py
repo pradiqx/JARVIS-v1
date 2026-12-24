@@ -108,5 +108,14 @@ async def test_consolidator_falls_back_to_ollama_when_gemini_fails(
     assert payload is not None
     assert payload.episode_summary == "Discussed Chennai coffee spots."
     assert payload.facts[0].category == "preference"
+
+    # When prefer_offline=True, Gemini is skipped completely and Ollama runs directly
+    before_gemini_calls = len(failing_models.calls)
+    payload_off, backend_off = await consolidator.extract(
+        "User: Offline test.\nJARVIS: Done Sir.", prefer_offline=True
+    )
+    assert backend_off == "ollama"
+    assert payload_off is not None
+    assert len(failing_models.calls) == before_gemini_calls
     assert payload.facts[0].value == "Filter Coffee"
     assert payload.facts[1].category == "personal"

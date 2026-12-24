@@ -27,6 +27,7 @@ from jarvis.brain.offline_fallback import OfflineFallbackEngine
 from jarvis.brain.prompts import build_system_instruction
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
+from jarvis.connectors import ConnectorLifecycleManager
 from jarvis.core.event_bus import EventBus, Subscription
 from jarvis.core.events import (
     AssistantState,
@@ -48,12 +49,14 @@ from jarvis.security import AuditLogger, ConfirmationBroker, SecurityPolicyEngin
 from jarvis.tools import ToolExecutor, ToolRegistry
 from jarvis.tools.builtin import (
     AlertRecord,
+    BrowserSessionManager,
     EnterSleepModeTool,
     ProductivityStore,
     ScreenCaptureBackend,
     ScreenVisionController,
     register_default_tools,
 )
+from jarvis.workflows import WorkflowEngine
 
 logger = get_logger("jarvis.brain.session_manager")
 _UNSET = object()
@@ -158,6 +161,9 @@ class SessionManager:
         screen_vision_controller: ScreenVisionController | None = None,
         plugin_manager: PluginLifecycleManager | None = None,
         mcp_manager: MCPClientManager | None = None,
+        browser_manager: BrowserSessionManager | None = None,
+        connector_manager: ConnectorLifecycleManager | None = None,
+        workflow_engine: WorkflowEngine | None = None,
         offline_engine: SessionEngine | None = None,
         cloud_probe_fn: Callable[[], Awaitable[bool]] | None = None,
         start_offline: bool = False,
@@ -220,6 +226,32 @@ class SessionManager:
                 frame_sender=self._send_video_frame_safe,
             )
         self._toast_notifier = toast_notifier or _default_windows_toast
+        self._browser_manager = browser_manager or BrowserSessionManager(settings)
+        self._confirmation_broker = confirmation_broker or ConfirmationBroker(
+            event_bus=event_bus,
+            timeout_seconds=settings.security.confirmation_timeout_seconds,
+        )
+        self._audit_logger = audit_logger or AuditLogger(settings.db_path)
+        self._tool_executor = tool_executor or ToolExecutor(
+            registry=self._tool_registry,
+            policy_engine=self._policy_engine,
+            confirmation_broker=self._confirmation_broker,
+            audit_logger=self._audit_logger,
+            event_bus=event_bus,
+        )
+        self._workflow_engine = workflow_engine or WorkflowEngine(
+            settings=settings,
+            registry=self._tool_registry,
+            policy_engine=self._policy_engine,
+            confirmation_broker=self._confirmation_broker,
+            audit_logger=self._audit_logger,
+            event_bus=event_bus,
+            toast_notifier=self._toast_notifier,
+            is_awake_fn=lambda: (
+                self._state_machine.state in {AssistantState.LISTENING, AssistantState.OFFLINE_MODE}
+            ),
+            is_idle_for_voice_fn=self._is_idle_for_proactive_voice,
+        )
         self._register_default_tools()
         self._plugin_manager = plugin_manager or PluginLifecycleManager(
             settings=settings,
@@ -235,19 +267,14 @@ class SessionManager:
             on_tools_changed=self.refresh_tools,
         )
         self._mcp_manager.set_on_tools_changed(self.refresh_tools)
-
-        self._confirmation_broker = confirmation_broker or ConfirmationBroker(
-            event_bus=event_bus,
-            timeout_seconds=settings.security.confirmation_timeout_seconds,
-        )
-        self._audit_logger = audit_logger or AuditLogger(settings.db_path)
-        self._tool_executor = tool_executor or ToolExecutor(
+        self._connector_manager = connector_manager or ConnectorLifecycleManager(
+            settings=settings,
             registry=self._tool_registry,
-            policy_engine=self._policy_engine,
-            confirmation_broker=self._confirmation_broker,
-            audit_logger=self._audit_logger,
             event_bus=event_bus,
+            mcp_manager=self._mcp_manager,
+            on_tools_changed=self.refresh_tools,
         )
+        self._connector_manager.set_on_tools_changed(self.refresh_tools)
 
         preroll_count = max(
             1, int(round(settings.audio.preroll_ms / float(settings.audio.chunk_ms)))
@@ -286,6 +313,17 @@ class SessionManager:
             productivity_store=self._productivity_store,
             memory_manager=self._memory_manager,
             screen_vision_controller=self._vision_controller,
+            browser_backend=self._browser_manager,
+            workflow_engine=self._workflow_engine,
+        )
+
+    def _is_idle_for_proactive_voice(self) -> bool:
+        return (
+            self._state_machine.state in {AssistantState.LISTENING, AssistantState.OFFLINE_MODE}
+            and self._engine.is_connected
+            and self._turn_finished_event.is_set()
+            and not self._vad.is_speech_active
+            and not self._echo_guard.is_playback_active(self._playback.ring_buffer.available_bytes)
         )
 
     @property
@@ -354,6 +392,21 @@ class SessionManager:
         return self._mcp_manager
 
     @property
+    def browser_manager(self) -> BrowserSessionManager:
+        """Expose native CDP browser session manager."""
+        return self._browser_manager
+
+    @property
+    def connector_manager(self) -> ConnectorLifecycleManager:
+        """Expose App Connector Gallery & Custom REST lifecycle manager."""
+        return self._connector_manager
+
+    @property
+    def workflow_engine(self) -> WorkflowEngine:
+        """Expose scheduled routines & proactive event workflow engine."""
+        return self._workflow_engine
+
+    @property
     def active_engine(self) -> SessionEngine:
         """Return currently active brain engine (Gemini Live or OfflineFallbackEngine)."""
         return self._engine
@@ -382,29 +435,51 @@ class SessionManager:
         """Latest resumable Gemini Live session handle."""
         return self._resume_handle
 
-    def current_instruction(self) -> str:
+    def current_instruction(self, *, offline_compact: bool | None = None) -> str:
         """Build active system instruction from current brain settings and memory context."""
         memory_context = self._memory_manager.build_session_context()
+        use_compact = (
+            self._state_machine.state == AssistantState.OFFLINE_MODE
+            if offline_compact is None
+            else offline_compact
+        )
         return build_system_instruction(
             language_mode=self._settings.brain.language_mode,
             persona_register=self._settings.brain.persona_register,
             memory_context=memory_context or None,
             include_sleep_tool=True,
+            offline_compact=use_compact,
         )
 
     def current_tools(self) -> list[Any]:
-        """Return Gemini Live Tool list from ToolRegistry + optional Google Search."""
+        """Return Gemini Live Tool list from ToolRegistry excluding disabled tools."""
         return self._tool_registry.build_gemini_tools(
-            include_google_search=self._settings.brain.enable_google_search
+            include_google_search=self._settings.brain.enable_google_search,
+            disabled_tools=self._policy_engine.disabled_tool_names(),
         )
 
     def current_offline_tools(self) -> list[dict[str, Any]]:
-        """Return curated offline-safe tool schemas (+ loaded local plugins) for Ollama."""
+        """Return curated offline tools plus active plugins and connectors."""
         allowed = set(self._settings.offline.local_tool_allowlist)
         for rec in self._plugin_manager.list_plugins():
             if rec.status == "loaded":
                 allowed.update(t["name"] for t in rec.tools if t.get("name"))
-        return self._tool_registry.build_ollama_tools(allowed_names=allowed)
+        allowed.update(self._connector_manager.registered_tool_names())
+        return self._tool_registry.build_ollama_tools(
+            allowed_names=allowed,
+            disabled_tools=self._policy_engine.disabled_tool_names(),
+        )
+
+    async def set_tool_risk_tier(self, tool_name: str, tier: str | None) -> str | None:
+        """Apply custom per-tool PC control ranking override and hot-reload tool schemas."""
+        applied = self._policy_engine.set_tool_tier_override(tool_name, tier)
+        await self.refresh_tools()
+        return applied
+
+    async def reset_tool_risk_tiers(self) -> None:
+        """Clear all custom per-tool PC control overrides and hot-reload tool schemas."""
+        self._policy_engine.clear_tool_tier_overrides()
+        await self.refresh_tools()
 
     def _bind_engine_callbacks(self, target_engine: SessionEngine) -> None:
         target_engine.set_audio_callback(self._on_audio_chunk)
@@ -484,6 +559,11 @@ class SessionManager:
         else:
             await self._mcp_manager.scan()
 
+        if self._settings.connectors.auto_load_on_startup:
+            await self._connector_manager.startup_load()
+
+        await self._workflow_engine.start()
+
         should_sleep = (
             self._settings.lifecycle.start_sleeping if start_sleeping is None else start_sleeping
         )
@@ -523,14 +603,16 @@ class SessionManager:
         self._audio_task = None
 
         await self._safe_disable_vision(reason="shutdown")
-        await self._cloud_engine.disconnect()
-        if self._offline_engine is not self._cloud_engine:
-            await self._offline_engine.disconnect()
-        await self._mcp_manager.disconnect_all()
-        await self._safe_consolidate_memory()
         if not self._text_only:
             await self._capture.stop()
         await self._playback.stop()
+        await self._cloud_engine.disconnect()
+        if self._offline_engine is not self._cloud_engine:
+            await self._offline_engine.disconnect()
+        await self._workflow_engine.stop()
+        await self._mcp_manager.disconnect_all()
+        await self._browser_manager.close()
+        await self._safe_consolidate_memory()
         for sub in self._subscriptions:
             sub.unsubscribe()
         self._subscriptions.clear()
@@ -758,7 +840,7 @@ class SessionManager:
         if chime:
             self._play_chime(440.0, 659.25)
         await self._offline_engine.connect(
-            system_instruction=self.current_instruction(),
+            system_instruction=self.current_instruction(offline_compact=True),
             tools=self.current_offline_tools(),
         )
         self._last_probe_ts = time.monotonic()
@@ -905,7 +987,12 @@ class SessionManager:
 
     async def _safe_consolidate_memory(self) -> None:
         try:
-            await self._memory_manager.consolidate_session()
+            prefer_offline = (
+                self._offline_pinned
+                or self._state_machine.state == AssistantState.OFFLINE_MODE
+                or not self._settings.has_gemini_api_key
+            )
+            await self._memory_manager.consolidate_session(prefer_offline=prefer_offline)
         except Exception:
             logger.exception("memory_consolidation_failed")
 
@@ -1057,6 +1144,13 @@ class SessionManager:
                 break
             state = self._state_machine.state
             if state == AssistantState.OFFLINE_MODE:
+                if self._is_idle_for_proactive_voice():
+                    for cue in self._workflow_engine.consume_due_announcements():
+                        self._last_activity_ts = time.monotonic()
+                        await self._engine.send_system_cue(
+                            f"[SYSTEM ALERT] Automated workflow update: {cue}. "
+                            "Announce this concisely in the user's active language."
+                        )
                 if (
                     not self._offline_pinned
                     and not self._pending_sleep
@@ -1075,6 +1169,14 @@ class SessionManager:
 
             if state != AssistantState.LISTENING or self._pending_sleep:
                 continue
+
+            if self._is_idle_for_proactive_voice():
+                for cue in self._workflow_engine.consume_due_announcements():
+                    self._last_activity_ts = time.monotonic()
+                    await self._engine.send_system_cue(
+                        f"[SYSTEM ALERT] Automated workflow update: {cue}. "
+                        "Announce this concisely in the user's active language."
+                    )
 
             if (time.monotonic() - self._last_activity_ts) >= idle_limit:
                 await self.enter_warm_standby(reason="idle_timeout_90s")

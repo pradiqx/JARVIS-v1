@@ -588,6 +588,266 @@ Item {
                         }
                     }
                 }
+
+                // ---- API Key Security (Windows DPAPI) ----
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: dpapiCol.implicitHeight + 18
+                    radius: 10
+                    color: "#B80D1524"
+                    border.width: 1
+                    border.color: "#213349"
+
+                    ColumnLayout {
+                        id: dpapiCol
+                        anchors.fill: parent
+                        anchors.margins: 9
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "API KEY SECURITY (WINDOWS DPAPI)"
+                                color: "#00E5FF"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.7
+                            }
+                            Item { Layout.fillWidth: true }
+                            Text {
+                                text: jarvisBridge.geminiKeySource
+                                color: jarvisBridge.hasGeminiApiKey ? "#7CFFC4" : "#FF9AA2"
+                                font.pixelSize: 10
+                                font.bold: true
+                            }
+                        }
+
+                        TextField {
+                            id: apiKeyField
+                            Layout.fillWidth: true
+                            implicitHeight: 30
+                            echoMode: TextInput.Password
+                            placeholderText: "Paste GEMINI_API_KEY to encrypt locally..."
+                            placeholderTextColor: "#637E96"
+                            color: "#EAF6FC"
+                            font.pixelSize: 11
+                            leftPadding: 8
+                            rightPadding: 8
+                            background: Rectangle {
+                                radius: 7
+                                color: "#09101B"
+                                border.width: 1
+                                border.color: parent.activeFocus ? "#00E5FF" : "#27415C"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+                            Button {
+                                Layout.fillWidth: true
+                                implicitHeight: 26
+                                text: "Save Encrypted Key"
+                                onClicked: {
+                                    jarvisBridge.saveGeminiApiKey(apiKeyField.text)
+                                    apiKeyField.text = ""
+                                }
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#A8F7D1"
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: parent.hovered ? "#174232" : "#102E23"
+                                    border.width: 1
+                                    border.color: "#00E676"
+                                }
+                            }
+                            Button {
+                                implicitHeight: 26
+                                text: "Clear DPAPI"
+                                onClicked: jarvisBridge.clearStoredApiKey()
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#FF9AA2"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: parent.hovered ? "#42151C" : "#28131A"
+                                    border.width: 1
+                                    border.color: "#6E2632"
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Custom PC Control Tool Risk Ranking ----
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: riskCol.implicitHeight + 18
+                    radius: 10
+                    color: "#B80D1524"
+                    border.width: 1
+                    border.color: "#213349"
+
+                    ColumnLayout {
+                        id: riskCol
+                        anchors.fill: parent
+                        anchors.margins: 9
+                        spacing: 6
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            Text {
+                                text: "PC CONTROL RISK RANKING (" + toolRiskModel.count + ")"
+                                color: "#00E5FF"
+                                font.pixelSize: 10
+                                font.bold: true
+                                font.letterSpacing: 0.7
+                            }
+                            Item { Layout.fillWidth: true }
+                            Button {
+                                implicitHeight: 20
+                                text: "Reset All"
+                                onClicked: jarvisBridge.resetToolRiskTiers()
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#FFE082"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 5
+                                    color: "#241C0C"
+                                    border.width: 1
+                                    border.color: "#7A5B1E"
+                                }
+                            }
+                        }
+
+                        TextField {
+                            id: toolFilterField
+                            Layout.fillWidth: true
+                            implicitHeight: 28
+                            placeholderText: "Filter PC tools (e.g. power, file, volume, shell)..."
+                            placeholderTextColor: "#637E96"
+                            color: "#EAF6FC"
+                            font.pixelSize: 11
+                            leftPadding: 8
+                            rightPadding: 8
+                            onTextChanged: jarvisBridge.refreshToolRisks(text)
+                            background: Rectangle {
+                                radius: 7
+                                color: "#09101B"
+                                border.width: 1
+                                border.color: parent.activeFocus ? "#00E5FF" : "#27415C"
+                            }
+                        }
+
+                        Text {
+                            text: "T1 = Always Allow · T2 = Ask 1x · T3 = Ask 2x + Warn · Off = Disabled"
+                            color: "#7FA1BA"
+                            font.pixelSize: 10
+                            wrapMode: Text.Wrap
+                        }
+
+                        ListView {
+                            Layout.fillWidth: true
+                            implicitHeight: Math.min(250, Math.max(64, toolRiskModel.count * 54))
+                            clip: true
+                            spacing: 4
+                            model: toolRiskModel
+
+                            delegate: Rectangle {
+                                id: toolRow
+                                required property string toolName
+                                required property string category
+                                required property string overrideTier
+                                required property string effectiveTier
+
+                                width: ListView.view.width
+                                height: 50
+                                radius: 7
+                                color: "#C809101C"
+                                border.width: 1
+                                border.color: "#203349"
+
+                                ColumnLayout {
+                                    anchors.fill: parent
+                                    anchors.margins: 6
+                                    spacing: 3
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        Text {
+                                            Layout.fillWidth: true
+                                            text: toolRow.toolName + "  (" + toolRow.category + ")"
+                                            color: "#EAF5FB"
+                                            font.pixelSize: 11
+                                            font.bold: true
+                                            elide: Text.ElideRight
+                                        }
+                                        Text {
+                                            text: toolRow.effectiveTier.toUpperCase()
+                                            color: toolRow.effectiveTier === "safe"
+                                                   ? "#7CFFC4"
+                                                   : (toolRow.effectiveTier === "confirm"
+                                                      ? "#FFD54F"
+                                                      : "#FF8A80")
+                                            font.pixelSize: 10
+                                            font.bold: true
+                                        }
+                                    }
+
+                                    RowLayout {
+                                        Layout.fillWidth: true
+                                        spacing: 4
+                                        Repeater {
+                                            model: [
+                                                {tier: "safe", label: "T1 Allow"},
+                                                {tier: "confirm", label: "T2 Ask 1x"},
+                                                {tier: "restricted", label: "T3 Ask 2x"},
+                                                {tier: "disabled", label: "Off"},
+                                                {tier: "default", label: "Default"}
+                                            ]
+                                            delegate: Button {
+                                                required property var modelData
+                                                readonly property bool activeTier: toolRow.overrideTier === modelData.tier
+                                                implicitHeight: 18
+                                                Layout.fillWidth: true
+                                                text: modelData.label
+                                                onClicked: jarvisBridge.setToolRiskTier(toolRow.toolName, modelData.tier)
+                                                contentItem: Text {
+                                                    text: parent.text
+                                                    color: activeTier ? "#04161F" : "#A9C4D8"
+                                                    font.pixelSize: 9
+                                                    font.bold: activeTier
+                                                    horizontalAlignment: Text.AlignHCenter
+                                                    verticalAlignment: Text.AlignVCenter
+                                                }
+                                                background: Rectangle {
+                                                    radius: 4
+                                                    color: activeTier ? "#00E5FF" : "#132030"
+                                                    border.width: 1
+                                                    border.color: activeTier ? "#00E5FF" : "#263B52"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
 

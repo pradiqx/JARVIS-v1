@@ -12,7 +12,7 @@ from jarvis.security.tiers import PolicyAction, PolicyDecision, RiskTier
 
 
 class SecurityPolicyEngine:
-    """Evaluates tool risk tier, filesystem paths, shell patterns, and opt-in toggles."""
+    """Evaluates tool risk tier, custom overrides, filesystem paths, and opt-in toggles."""
 
     def __init__(
         self,
@@ -27,11 +27,50 @@ class SecurityPolicyEngine:
         self._opt_ins: dict[str, bool] = {
             "screen_vision": not policy.screen_vision_opt_in_required,
         }
+        self._tool_tier_overrides: dict[str, str] = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in policy.tool_tier_overrides.items()
+            if str(k).strip()
+            and str(v).strip().lower() in {"safe", "confirm", "restricted", "disabled"}
+        }
 
     @property
     def path_guard(self) -> PathGuard:
         """Return underlying PathGuard."""
         return self._path_guard
+
+    def set_tool_tier_override(self, tool_name: str, tier: str | None) -> str | None:
+        """Set/clear a per-tool tier override ('safe', 'confirm', 'restricted', 'disabled')."""
+        clean_name = tool_name.strip()
+        if not clean_name:
+            raise ValueError("Tool name cannot be empty.")
+        if tier is None or tier.strip().lower() == "default":
+            self._tool_tier_overrides.pop(clean_name, None)
+            self._policy.tool_tier_overrides.pop(clean_name, None)
+            return None
+        normalized = tier.strip().lower()
+        if normalized not in {"safe", "confirm", "restricted", "disabled"}:
+            raise ValueError(f"Unsupported tool risk tier override '{tier}'.")
+        self._tool_tier_overrides[clean_name] = normalized
+        self._policy.tool_tier_overrides[clean_name] = normalized  # type: ignore[assignment]
+        return normalized
+
+    def clear_tool_tier_overrides(self) -> None:
+        """Reset all per-tool risk overrides back to built-in defaults."""
+        self._tool_tier_overrides.clear()
+        self._policy.tool_tier_overrides.clear()
+
+    def get_tool_tier_override(self, tool_name: str) -> str | None:
+        """Return custom tier override for `tool_name`, or None if using default."""
+        return self._tool_tier_overrides.get(tool_name)
+
+    def get_tool_tier_overrides(self) -> dict[str, str]:
+        """Return shallow copy of all configured per-tool tier overrides."""
+        return dict(self._tool_tier_overrides)
+
+    def disabled_tool_names(self) -> set[str]:
+        """Return set of tool names disabled by user PC control policy."""
+        return {name for name, tier in self._tool_tier_overrides.items() if tier == "disabled"}
 
     def set_opt_in(self, key: str, enabled: bool) -> None:
         """Enable or disable a restricted opt-in capability (e.g. 'screen_vision')."""
@@ -103,11 +142,42 @@ class SecurityPolicyEngine:
                     summary=display_summary,
                 )
 
-        if requires_opt_in_key and not self.is_opted_in(requires_opt_in_key):
+        override = self._tool_tier_overrides.get(tool_name)
+        if override == "disabled":
+            return PolicyDecision(
+                action=PolicyAction.DENY,
+                tier=RiskTier.RESTRICTED,
+                reason=f"Tool '{tool_name}' is disabled by user PC control policy.",
+                summary=display_summary,
+            )
+
+        if requires_opt_in_key and override != "safe" and not self.is_opted_in(requires_opt_in_key):
             return PolicyDecision(
                 action=PolicyAction.DENY,
                 tier=RiskTier.RESTRICTED,
                 reason=f"Capability '{requires_opt_in_key}' is disabled; opt-in required first.",
+                summary=display_summary,
+            )
+
+        if override == "safe":
+            return PolicyDecision(
+                action=PolicyAction.ALLOW,
+                tier=RiskTier.SAFE,
+                reason="User-ranked Tier 1 (Always Allow).",
+                summary=display_summary,
+            )
+        if override == "confirm":
+            return PolicyDecision(
+                action=PolicyAction.REQUIRE_CONFIRMATION,
+                tier=RiskTier.CONFIRM,
+                reason="User-ranked Tier 2 action requires 1x user confirmation.",
+                summary=display_summary,
+            )
+        if override == "restricted":
+            return PolicyDecision(
+                action=PolicyAction.REQUIRE_CONFIRMATION,
+                tier=RiskTier.RESTRICTED,
+                reason="User-ranked Tier 3 action requires 2x confirmation with warning.",
                 summary=display_summary,
             )
 
@@ -127,10 +197,10 @@ class SecurityPolicyEngine:
                 summary=display_summary,
             )
 
-        # Tier-3 restricted tools with opt-in still require explicit confirmation.
+        # Tier-3 restricted tools with opt-in still require 2x explicit confirmation.
         return PolicyDecision(
             action=PolicyAction.REQUIRE_CONFIRMATION,
             tier=RiskTier.RESTRICTED,
-            reason="Restricted Tier-3 action requires explicit confirmation.",
+            reason="Restricted Tier-3 action requires 2x confirmation with warning.",
             summary=display_summary,
         )

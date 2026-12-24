@@ -201,3 +201,50 @@ async def test_confirmation_broker_emits_arguments() -> None:
     assert received[0].arguments == {"path": "demo.txt", "content": "Vanakkam"}
     await broker.resolve(approved=True, channel="gui", request_id=received[0].request_id)
     assert await task == (True, "gui")
+
+
+async def test_custom_tool_tier_overrides_and_tier3_warning_events(tmp_path: Path) -> None:
+    from jarvis.config.settings import load_settings
+    from jarvis.security import PolicyAction, SecurityPolicyEngine
+
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    policy = SecurityPolicyEngine(settings.security)
+
+    assert policy.set_tool_tier_override("power_control", "safe") == "safe"
+    d_safe = policy.evaluate("power_control", RiskTier.CONFIRM, {})
+    assert d_safe.action == PolicyAction.ALLOW
+    assert d_safe.tier == RiskTier.SAFE
+
+    assert policy.set_tool_tier_override("audio_volume", "restricted") == "restricted"
+    d_rest = policy.evaluate("audio_volume", RiskTier.SAFE, {})
+    assert d_rest.action == PolicyAction.REQUIRE_CONFIRMATION
+    assert d_rest.tier == RiskTier.RESTRICTED
+
+    assert policy.set_tool_tier_override("open_url", "disabled") == "disabled"
+    d_dis = policy.evaluate("open_url", RiskTier.SAFE, {})
+    assert d_dis.action == PolicyAction.DENY
+    assert "open_url" in policy.disabled_tool_names()
+
+    policy.clear_tool_tier_overrides()
+    assert policy.get_tool_tier_overrides() == {}
+
+    bus = EventBus()
+    reqs: list[ConfirmationRequiredEvent] = []
+    bus.subscribe(ConfirmationRequiredEvent, lambda e: reqs.append(e))
+    broker = ConfirmationBroker(event_bus=bus, timeout_seconds=2)
+    task = asyncio.create_task(
+        broker.request_confirmation(
+            "audio_volume",
+            "Mute speakers",
+            RiskTier.RESTRICTED,
+            step=1,
+            total_steps=2,
+            warning_message="WARNING: Restricted Tier-3 action.",
+        )
+    )
+    await asyncio.sleep(0.02)
+    assert reqs[0].step == 1
+    assert reqs[0].total_steps == 2
+    assert "Restricted" in reqs[0].warning_message
+    await broker.resolve(approved=True, channel="gui", request_id=reqs[0].request_id)
+    assert await task == (True, "gui")

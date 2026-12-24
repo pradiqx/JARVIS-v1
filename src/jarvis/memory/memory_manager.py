@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
+from pathlib import Path
 from typing import Any, Literal
 
 from jarvis.config.logging_setup import get_logger
@@ -12,7 +15,7 @@ from jarvis.core.events import MemoryUpdatedEvent
 from jarvis.memory.consolidation import ConsolidationPayload, MemoryConsolidator
 from jarvis.memory.db import MemoryDatabase, utc_now_iso
 from jarvis.memory.embeddings import OnnxMultilingualEmbedder, TextEmbedder
-from jarvis.memory.profile_store import ProfileFact, ProfileStore
+from jarvis.memory.profile_store import ProfileFact, ProfileHistoryEntry, ProfileStore
 from jarvis.memory.semantic_store import EpisodeRecord, MemoryMatch, SemanticMemoryStore
 from jarvis.memory.working_memory import WorkingMemory
 
@@ -42,8 +45,12 @@ class MemoryManager:
             max_turns=settings.memory.working_memory_max_turns,
             incognito=settings.memory.incognito_default,
         )
-        self._profile = ProfileStore(self._db, embedder=self._embedder)
         self._semantic = SemanticMemoryStore(self._db, embedder=self._embedder)
+        self._profile = ProfileStore(
+            self._db,
+            embedder=self._embedder,
+            on_change=self._semantic.invalidate_vector_cache,
+        )
         self._consolidator = consolidator or MemoryConsolidator(settings)
         self._consolidate_lock = asyncio.Lock()
 
@@ -240,7 +247,113 @@ class MemoryManager:
             self._semantic.list_recent_episodes(limit=max_episodes),
         )
 
-    async def consolidate_session(self) -> ConsolidationPayload | None:
+    def list_fact_history(
+        self, *, key: str | None = None, limit: int = 30
+    ) -> list[ProfileHistoryEntry]:
+        """Return profile fact revision history ordered newest-first."""
+        return self._profile.list_history(key=key, limit=limit)
+
+    async def revert_fact_history(self, history_id: int) -> ProfileFact | None:
+        """Restore a profile fact to an earlier revision from profile_history."""
+        if self.incognito:
+            return None
+        restored = await asyncio.to_thread(self._profile.revert_history, history_id)
+        if restored is not None:
+            await self._emit_updated("update", 1)
+        return restored
+
+    async def export_backup(self, target_path: Path) -> dict[str, Any]:
+        """Export durable profile facts, episodes, and revision history to JSON."""
+        facts = await asyncio.to_thread(self._profile.list_facts, limit=5000)
+        episodes = await asyncio.to_thread(self._semantic.list_recent_episodes, limit=5000)
+        history = await asyncio.to_thread(self._profile.list_history, limit=5000)
+        payload = {
+            "version": 1,
+            "exported_at_utc": utc_now_iso(),
+            "facts": [f.to_dict() for f in facts],
+            "episodes": [e.to_dict() for e in episodes],
+            "history": [h.to_dict() for h in history],
+        }
+
+        def _write() -> None:
+            target_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = target_path.with_name(f".{target_path.name}.tmp")
+            tmp.write_text(
+                json.dumps(payload, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            tmp.replace(target_path)
+
+        await asyncio.to_thread(_write)
+        return {
+            "path": str(target_path),
+            "facts": len(facts),
+            "episodes": len(episodes),
+            "history": len(history),
+        }
+
+    async def import_backup(self, source_path: Path) -> dict[str, int]:
+        """Import facts and non-duplicate episodes from a JSON backup cleanly."""
+        if self.incognito:
+            raise RuntimeError("Cannot import memory backup while Incognito Mode is enabled.")
+        raw_text = await asyncio.to_thread(source_path.read_text, encoding="utf-8")
+        payload = json.loads(raw_text)
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid memory backup JSON format.")
+
+        facts_imported = 0
+        episodes_imported = 0
+        for item in payload.get("facts") or []:
+            if not isinstance(item, dict):
+                continue
+            key = str(item.get("key") or "").strip()
+            value = str(item.get("value") or "").strip()
+            if not key or not value:
+                continue
+            await asyncio.to_thread(
+                self._profile.upsert_fact,
+                key=key,
+                value=value,
+                category=str(item.get("category") or "general"),
+                confidence=float(item.get("confidence", 1.0)),
+                source=str(item.get("source") or "backup_import"),
+            )
+            facts_imported += 1
+
+        existing_sessions = {
+            (ep.session_id, ep.summary)
+            for ep in await asyncio.to_thread(self._semantic.list_recent_episodes, limit=5000)
+        }
+        for ep in payload.get("episodes") or []:
+            if not isinstance(ep, dict):
+                continue
+            session_id = str(ep.get("session_id") or "").strip() or "imported"
+            summary = " ".join(str(ep.get("summary") or "").split()).strip()
+            if not summary or (session_id, summary) in existing_sessions:
+                continue
+            topics = ep.get("topics") if isinstance(ep.get("topics"), list) else []
+            await asyncio.to_thread(
+                self._semantic.add_episode,
+                session_id=session_id,
+                summary=summary,
+                topics=[str(t) for t in topics],
+                turn_count=int(ep.get("turn_count") or 0),
+                started_at_utc=ep.get("created_at_utc"),
+                ended_at_utc=ep.get("created_at_utc"),
+            )
+            existing_sessions.add((session_id, summary))
+            episodes_imported += 1
+
+        total = facts_imported + episodes_imported
+        if total:
+            await self._emit_updated("update", total)
+        return {"facts_imported": facts_imported, "episodes_imported": episodes_imported}
+
+    async def consolidate_session(
+        self,
+        *,
+        prefer_offline: bool = False,
+    ) -> ConsolidationPayload | None:
         """Extract facts & episode summary from current WorkingMemory and persist on sleep/exit."""
         async with self._consolidate_lock:
             if self.incognito or self._working.turn_count < 2:
@@ -254,7 +367,14 @@ class MemoryManager:
             transcript = self._working.format_transcript()
             self._working.reset_session()
 
-            payload, backend = await self._consolidator.extract(transcript)
+            extract_fn = self._consolidator.extract
+            params = inspect.signature(extract_fn).parameters
+            if "prefer_offline" in params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+            ):
+                payload, backend = await extract_fn(transcript, prefer_offline=prefer_offline)
+            else:
+                payload, backend = await extract_fn(transcript)
             if payload is None:
                 return None
 

@@ -8,14 +8,21 @@ import json
 import shlex
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pydantic import SecretStr
 from PySide6 import QtCore
 
 from jarvis.audio.devices import list_audio_devices
 from jarvis.brain.voices import list_prebuilt_voices
 from jarvis.config.logging_setup import get_logger
-from jarvis.config.settings import JarvisSettings, save_user_settings
+from jarvis.config.settings import (
+    JarvisSettings,
+    describe_gemini_key_source,
+    save_user_settings,
+)
+from jarvis.connectors import CustomConnectorConfig, CustomConnectorRecord
 from jarvis.core.event_bus import EventBus, Subscription
 from jarvis.core.events import (
     AssistantState,
@@ -23,6 +30,7 @@ from jarvis.core.events import (
     AudioLevelEvent,
     ConfirmationRequiredEvent,
     ConfirmationResponseEvent,
+    ConnectorsUpdatedEvent,
     MCPUpdatedEvent,
     MemoryUpdatedEvent,
     PluginsUpdatedEvent,
@@ -32,21 +40,42 @@ from jarvis.core.events import (
     ToolCallRequestedEvent,
     ToolResultEvent,
     TranscriptEvent,
+    WorkflowTriggeredEvent,
+    WorkflowUpdatedEvent,
 )
 from jarvis.gui.models import (
     AuditListModel,
+    CustomConnectorListItem,
+    CustomConnectorListModel,
+    GalleryPresetListItem,
+    GalleryPresetListModel,
     MCPServerListItem,
     MCPServerListModel,
+    MemoryHistoryListItem,
+    MemoryHistoryListModel,
     MemoryListItem,
     MemoryListModel,
     PluginListItem,
     PluginListModel,
+    ToolRiskListItem,
+    ToolRiskListModel,
     TranscriptEntry,
     TranscriptListModel,
+    WorkflowListItem,
+    WorkflowListModel,
+    WorkflowRunListItem,
+    WorkflowRunListModel,
 )
 from jarvis.mcp_client import MCPServerConfig, MCPServerRecord
 from jarvis.plugins import PluginRecord
 from jarvis.security.audit_logger import AuditEntry
+from jarvis.security.dpapi_secrets import DPAPISecretStore
+from jarvis.workflows import (
+    WorkflowDefinition,
+    WorkflowRunRecord,
+    WorkflowStatusSnapshot,
+    list_workflow_templates,
+)
 
 if TYPE_CHECKING:
     from jarvis.audio.echo_guard import EchoGuardMode
@@ -65,7 +94,7 @@ _STATE_LABELS: dict[str, str] = {
     AssistantState.ERROR.value: "ERROR",
 }
 
-_VALID_TABS = frozenset({"live", "memory", "audit", "plugins", "settings"})
+_VALID_TABS = frozenset({"live", "memory", "workflows", "audit", "plugins", "settings"})
 
 _DEFAULT_VOICE_PRESETS: tuple[dict[str, str], ...] = (
     {"id": "ta-in-techagent-2", "label": "ta-in-techagent-2 (Tamil/Tanglish Default)"},
@@ -87,6 +116,9 @@ class _PendingPrompt:
     arguments_text: str
     timeout_seconds: int
     remaining_seconds: int
+    step: int = 1
+    total_steps: int = 1
+    warning_message: str = ""
 
 
 class JarvisBridge(QtCore.QObject):
@@ -107,6 +139,9 @@ class JarvisBridge(QtCore.QObject):
     auditInfoChanged = QtCore.Signal()
     pluginsChanged = QtCore.Signal()
     mcpChanged = QtCore.Signal()
+    galleryChanged = QtCore.Signal()
+    restChanged = QtCore.Signal()
+    workflowsChanged = QtCore.Signal()
     pluginsSubTabChanged = QtCore.Signal()
     settingsChanged = QtCore.Signal()
     quitRequested = QtCore.Signal()
@@ -116,7 +151,7 @@ class JarvisBridge(QtCore.QObject):
     _evAudio = QtCore.Signal(str, float)
     _evTranscript = QtCore.Signal(str, str, str, bool)
     _evAlert = QtCore.Signal(str, str)
-    _evConfirmReq = QtCore.Signal(str, str, str, str, int, str)
+    _evConfirmReq = QtCore.Signal(str, str, str, str, int, str, int, int, str)
     _evConfirmResp = QtCore.Signal(str, bool, str)
     _evToolReq = QtCore.Signal(str, str)
     _evToolRes = QtCore.Signal(str, bool, str)
@@ -125,11 +160,19 @@ class JarvisBridge(QtCore.QObject):
     _evReminder = QtCore.Signal(str, int, str)
     _evTtfa = QtCore.Signal(int)
     _evMemoryRows = QtCore.Signal(object, str)
+    _evMemoryHistoryRows = QtCore.Signal(object)
     _evAuditRows = QtCore.Signal(object, str)
     _evPluginRows = QtCore.Signal(object, str)
     _evPluginsUpdated = QtCore.Signal(str, str, int, str)
     _evMcpRows = QtCore.Signal(object, str)
     _evMcpUpdated = QtCore.Signal(str, str, int, int, str)
+    _evGalleryRows = QtCore.Signal(object, str)
+    _evRestRows = QtCore.Signal(object, str)
+    _evConnectorsUpdated = QtCore.Signal(str, str, int, str)
+    _evWorkflowRows = QtCore.Signal(object, object, str)
+    _evWorkflowUpdated = QtCore.Signal(str, str, int, str)
+    _evWorkflowTriggered = QtCore.Signal(str, str, str, str, str)
+    _evToolRiskRows = QtCore.Signal(object)
     _evVoicesLoaded = QtCore.Signal(object, str)
     _evSettingsFeedback = QtCore.Signal(str, bool)
 
@@ -145,9 +188,15 @@ class JarvisBridge(QtCore.QObject):
         self._on_quit = on_quit
         self._transcript_model = TranscriptListModel(parent=self)
         self._memory_model = MemoryListModel(parent=self)
+        self._memory_history_model = MemoryHistoryListModel(parent=self)
         self._audit_model = AuditListModel(parent=self)
         self._plugin_model = PluginListModel(parent=self)
         self._mcp_model = MCPServerListModel(parent=self)
+        self._gallery_model = GalleryPresetListModel(parent=self)
+        self._rest_connector_model = CustomConnectorListModel(parent=self)
+        self._workflow_model = WorkflowListModel(parent=self)
+        self._workflow_run_model = WorkflowRunListModel(parent=self)
+        self._tool_risk_model = ToolRiskListModel(parent=self)
 
         self._session_manager: SessionManager | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -189,6 +238,13 @@ class JarvisBridge(QtCore.QObject):
         self._plugins_dir_text = str(settings.plugins_path)
         self._mcp_status_text = "No MCP servers configured."
         self._mcp_config_path_text = str(settings.mcp_config_path)
+        self._gallery_status_text = "App Connector Gallery ready."
+        self._rest_status_text = "No custom REST connectors configured."
+        self._workflow_status_text = "Scheduled routines & event workflows ready."
+        self._workflow_templates: list[dict[str, str]] = [
+            {"id": t.id, "name": t.name, "category": t.category, "description": t.description}
+            for t in list_workflow_templates()
+        ]
         self._plugins_sub_tab = "plugins"
 
         # Settings catalog & status
@@ -225,11 +281,19 @@ class JarvisBridge(QtCore.QObject):
         self._evReminder.connect(self._apply_reminder)
         self._evTtfa.connect(self._apply_ttfa)
         self._evMemoryRows.connect(self._apply_memory_rows)
+        self._evMemoryHistoryRows.connect(self._apply_memory_history_rows)
         self._evAuditRows.connect(self._apply_audit_rows)
         self._evPluginRows.connect(self._apply_plugin_rows)
         self._evPluginsUpdated.connect(self._apply_plugins_updated)
         self._evMcpRows.connect(self._apply_mcp_rows)
         self._evMcpUpdated.connect(self._apply_mcp_updated)
+        self._evGalleryRows.connect(self._apply_gallery_rows)
+        self._evRestRows.connect(self._apply_rest_rows)
+        self._evConnectorsUpdated.connect(self._apply_connectors_updated)
+        self._evWorkflowRows.connect(self._apply_workflow_rows)
+        self._evWorkflowUpdated.connect(self._apply_workflow_updated)
+        self._evWorkflowTriggered.connect(self._apply_workflow_triggered)
+        self._evToolRiskRows.connect(self._apply_tool_risk_rows)
         self._evVoicesLoaded.connect(self._apply_voices_loaded)
         self._evSettingsFeedback.connect(self._apply_settings_feedback)
 
@@ -242,6 +306,11 @@ class JarvisBridge(QtCore.QObject):
     def memory_model(self) -> MemoryListModel:
         """Expose reactive QAbstractListModel for MemoryInspector."""
         return self._memory_model
+
+    @property
+    def memory_history_model(self) -> MemoryHistoryListModel:
+        """Expose reactive QAbstractListModel for MemoryInspector revision history."""
+        return self._memory_history_model
 
     @property
     def audit_model(self) -> AuditListModel:
@@ -257,6 +326,31 @@ class JarvisBridge(QtCore.QObject):
     def mcp_model(self) -> MCPServerListModel:
         """Expose reactive QAbstractListModel for MCP Servers view."""
         return self._mcp_model
+
+    @property
+    def gallery_model(self) -> GalleryPresetListModel:
+        """Expose reactive QAbstractListModel for App Connector Gallery view."""
+        return self._gallery_model
+
+    @property
+    def rest_connector_model(self) -> CustomConnectorListModel:
+        """Expose reactive QAbstractListModel for Custom REST Builder view."""
+        return self._rest_connector_model
+
+    @property
+    def workflow_model(self) -> WorkflowListModel:
+        """Expose reactive QAbstractListModel for WorkflowsManager view."""
+        return self._workflow_model
+
+    @property
+    def workflow_run_model(self) -> WorkflowRunListModel:
+        """Expose reactive QAbstractListModel for workflow execution logs."""
+        return self._workflow_run_model
+
+    @property
+    def tool_risk_model(self) -> ToolRiskListModel:
+        """Expose reactive QAbstractListModel for PC control custom risk ranking."""
+        return self._tool_risk_model
 
     # ---- Reactive QML Properties ----
 
@@ -374,6 +468,18 @@ class JarvisBridge(QtCore.QObject):
     def pendingRemainingSeconds(self) -> int:
         return self._pending_queue[0].remaining_seconds if self._pending_queue else 0
 
+    @QtCore.Property(int, notify=confirmationChanged)
+    def pendingStep(self) -> int:
+        return self._pending_queue[0].step if self._pending_queue else 1
+
+    @QtCore.Property(int, notify=confirmationChanged)
+    def pendingTotalSteps(self) -> int:
+        return self._pending_queue[0].total_steps if self._pending_queue else 1
+
+    @QtCore.Property(str, notify=confirmationChanged)
+    def pendingWarningMessage(self) -> str:
+        return self._pending_queue[0].warning_message if self._pending_queue else ""
+
     # ---- Inspector & Settings Properties ----
 
     @QtCore.Property(str, notify=memoryInfoChanged)
@@ -395,6 +501,22 @@ class JarvisBridge(QtCore.QObject):
     @QtCore.Property(str, notify=mcpChanged)
     def mcpStatusText(self) -> str:
         return self._mcp_status_text
+
+    @QtCore.Property(str, notify=galleryChanged)
+    def galleryStatusText(self) -> str:
+        return self._gallery_status_text
+
+    @QtCore.Property(str, notify=restChanged)
+    def restStatusText(self) -> str:
+        return self._rest_status_text
+
+    @QtCore.Property(str, notify=workflowsChanged)
+    def workflowStatusText(self) -> str:
+        return self._workflow_status_text
+
+    @QtCore.Property("QVariantList", constant=True)
+    def workflowTemplates(self) -> list[dict[str, str]]:
+        return list(self._workflow_templates)
 
     @QtCore.Property(str, constant=True)
     def mcpConfigPathText(self) -> str:
@@ -458,6 +580,25 @@ class JarvisBridge(QtCore.QObject):
     def settingsStatusText(self) -> str:
         return self._settings_status_text
 
+    @QtCore.Property(bool, notify=settingsChanged)
+    def hasGeminiApiKey(self) -> bool:
+        return self._settings.has_gemini_api_key
+
+    @QtCore.Property(str, notify=settingsChanged)
+    def geminiKeySource(self) -> str:
+        src, conflict = describe_gemini_key_source(
+            self._settings.env_file_path, dpapi_path=self._settings.secrets_dpapi_path
+        )
+        labels = {
+            "dpapi": "Encrypted (Windows DPAPI)",
+            "dotenv": ".env File",
+            "both_match": ".env + OS Env",
+            "os_env": "OS Env",
+            "missing": "Not Set",
+        }
+        base = labels.get(src, src)
+        return f"{base} (overrides differing OS env)" if conflict else base
+
     # ---- SessionManager & EventBus Wiring ----
 
     def attach(
@@ -487,78 +628,130 @@ class JarvisBridge(QtCore.QObject):
             self.incognitoChanged.emit()
             self.visionChanged.emit()
             self.refreshMemory("")
+            self.refreshMemoryHistory()
             self.refreshAudit("", "all", "all")
             self.refreshPlugins()
             self.refreshMcpServers()
+            self.refreshGallery()
+            self.refreshRestConnectors()
+            self.refreshWorkflows()
+            self.refreshWorkflowRuns()
+            self.refreshToolRisks("")
 
         self.refreshAudioDevices()
+
+        def _safe_emit(sig: Any, *args: Any) -> None:
+            with contextlib.suppress(RuntimeError):
+                sig.emit(*args)
 
         self._subscriptions = [
             event_bus.subscribe(
                 AssistantStateChangedEvent,
-                lambda e: self._evState.emit(e.current.value, e.reason),
+                lambda e: _safe_emit(self._evState, e.current.value, e.reason),
             ),
             event_bus.subscribe(
                 AudioLevelEvent,
-                lambda e: self._evAudio.emit(e.direction, float(e.rms)),
+                lambda e: _safe_emit(self._evAudio, e.direction, float(e.rms)),
             ),
             event_bus.subscribe(
                 TranscriptEvent,
-                lambda e: self._evTranscript.emit(e.speaker, e.text, e.language or "", e.is_final),
+                lambda e: _safe_emit(
+                    self._evTranscript, e.speaker, e.text, e.language or "", e.is_final
+                ),
             ),
             event_bus.subscribe(
                 SystemAlertEvent,
-                lambda e: self._evAlert.emit(e.level, e.message),
+                lambda e: _safe_emit(self._evAlert, e.level, e.message),
             ),
             event_bus.subscribe(
                 ConfirmationRequiredEvent,
-                lambda e: self._evConfirmReq.emit(
+                lambda e: _safe_emit(
+                    self._evConfirmReq,
                     e.request_id,
                     e.tool_name,
                     e.risk_tier,
                     e.summary,
                     int(e.timeout_seconds),
                     json.dumps(e.arguments, indent=2, ensure_ascii=False) if e.arguments else "",
+                    int(getattr(e, "step", 1)),
+                    int(getattr(e, "total_steps", 1)),
+                    str(getattr(e, "warning_message", "") or ""),
                 ),
             ),
             event_bus.subscribe(
                 ConfirmationResponseEvent,
-                lambda e: self._evConfirmResp.emit(e.request_id, e.approved, e.channel),
+                lambda e: _safe_emit(self._evConfirmResp, e.request_id, e.approved, e.channel),
             ),
             event_bus.subscribe(
                 ToolCallRequestedEvent,
-                lambda e: self._evToolReq.emit(e.tool_name, e.risk_tier),
+                lambda e: _safe_emit(self._evToolReq, e.tool_name, e.risk_tier),
             ),
             event_bus.subscribe(
                 ToolResultEvent,
-                lambda e: self._evToolRes.emit(e.tool_name, e.success, e.summary),
+                lambda e: _safe_emit(self._evToolRes, e.tool_name, e.success, e.summary),
             ),
             event_bus.subscribe(
                 ScreenVisionStatusEvent,
-                lambda e: self._evVision.emit(e.enabled, e.streaming, e.target, e.reason),
+                lambda e: _safe_emit(self._evVision, e.enabled, e.streaming, e.target, e.reason),
             ),
             event_bus.subscribe(
                 MemoryUpdatedEvent,
-                lambda e: self._evMemory.emit(e.operation, int(e.count)),
+                lambda e: _safe_emit(self._evMemory, e.operation, int(e.count)),
             ),
             event_bus.subscribe(
                 ReminderTriggeredEvent,
-                lambda e: self._evReminder.emit(e.kind, int(e.alert_id), e.title),
+                lambda e: _safe_emit(self._evReminder, e.kind, int(e.alert_id), e.title),
             ),
             event_bus.subscribe(
                 PluginsUpdatedEvent,
-                lambda e: self._evPluginsUpdated.emit(
-                    e.operation, e.plugin_id or "", int(e.loaded_count), e.error or ""
+                lambda e: _safe_emit(
+                    self._evPluginsUpdated,
+                    e.operation,
+                    e.plugin_id or "",
+                    int(e.loaded_count),
+                    e.error or "",
                 ),
             ),
             event_bus.subscribe(
                 MCPUpdatedEvent,
-                lambda e: self._evMcpUpdated.emit(
+                lambda e: _safe_emit(
+                    self._evMcpUpdated,
                     e.operation,
                     e.server_id or "",
                     int(e.connected_count),
                     int(e.tool_count),
                     e.error or "",
+                ),
+            ),
+            event_bus.subscribe(
+                ConnectorsUpdatedEvent,
+                lambda e: _safe_emit(
+                    self._evConnectorsUpdated,
+                    e.operation,
+                    e.connector_id or "",
+                    int(e.tool_count),
+                    e.error or "",
+                ),
+            ),
+            event_bus.subscribe(
+                WorkflowUpdatedEvent,
+                lambda e: _safe_emit(
+                    self._evWorkflowUpdated,
+                    e.operation,
+                    e.workflow_id or "",
+                    int(e.enabled_count),
+                    e.error or "",
+                ),
+            ),
+            event_bus.subscribe(
+                WorkflowTriggeredEvent,
+                lambda e: _safe_emit(
+                    self._evWorkflowTriggered,
+                    e.workflow_id,
+                    e.workflow_name,
+                    e.trigger_source,
+                    e.status,
+                    e.summary,
                 ),
             ),
         ]
@@ -630,7 +823,7 @@ class JarvisBridge(QtCore.QObject):
             meta=level.upper(),
         )
 
-    @QtCore.Slot(str, str, str, str, int, str)
+    @QtCore.Slot(str, str, str, str, int, str, int, int, str)
     def _apply_confirm_req(
         self,
         request_id: str,
@@ -639,6 +832,9 @@ class JarvisBridge(QtCore.QObject):
         summary: str,
         timeout_seconds: int,
         args_text: str,
+        step: int,
+        total_steps: int,
+        warning_message: str,
     ) -> None:
         prompt = _PendingPrompt(
             request_id=request_id,
@@ -648,6 +844,9 @@ class JarvisBridge(QtCore.QObject):
             arguments_text=args_text,
             timeout_seconds=max(1, timeout_seconds),
             remaining_seconds=max(1, timeout_seconds),
+            step=max(1, step),
+            total_steps=max(1, total_steps),
+            warning_message=warning_message,
         )
         self._pending_queue.append(prompt)
         self.confirmationChanged.emit()
@@ -723,6 +922,7 @@ class JarvisBridge(QtCore.QObject):
             )
         if self._active_tab == "memory" and self._session_manager is not None:
             self.refreshMemory(self._memory_query)
+            self.refreshMemoryHistory()
 
     @QtCore.Slot(str, int, str)
     def _apply_reminder(self, kind: str, alert_id: int, title: str) -> None:
@@ -743,6 +943,14 @@ class JarvisBridge(QtCore.QObject):
         self._memory_model.set_items(items)
         self._memory_status_text = status_text
         self.memoryInfoChanged.emit()
+
+    @QtCore.Slot(object)
+    def _apply_memory_history_rows(self, items: list[MemoryHistoryListItem]) -> None:
+        self._memory_history_model.set_items(items)
+
+    @QtCore.Slot(object)
+    def _apply_tool_risk_rows(self, items: list[ToolRiskListItem]) -> None:
+        self._tool_risk_model.set_items(items)
 
     @QtCore.Slot(object, str)
     def _apply_audit_rows(self, entries: list[AuditEntry], summary_text: str) -> None:
@@ -818,6 +1026,88 @@ class JarvisBridge(QtCore.QObject):
             )
 
     @QtCore.Slot(object, str)
+    def _apply_gallery_rows(self, items: list[GalleryPresetListItem], status_text: str) -> None:
+        self._gallery_model.set_items(items)
+        self._gallery_status_text = status_text
+        self.galleryChanged.emit()
+
+    @QtCore.Slot(object, str)
+    def _apply_rest_rows(self, items: list[CustomConnectorListItem], status_text: str) -> None:
+        self._rest_connector_model.set_items(items)
+        self._rest_status_text = status_text
+        self.restChanged.emit()
+
+    @QtCore.Slot(str, str, int, str)
+    def _apply_connectors_updated(
+        self, operation: str, connector_id: str, tool_count: int, error: str
+    ) -> None:
+        self._emit_gallery_snapshot()
+        self._emit_rest_snapshot()
+        if operation in {"add", "enable", "disable", "remove"}:
+            self._emit_mcp_snapshot()
+        if operation == "scan" and not error:
+            return
+        target = connector_id or "all"
+        if error:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Connector {operation} ({target}) failed: {error}",
+                kind="alert",
+                meta="CONNECTOR",
+            )
+        else:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Connector {operation} ({target}) -> {tool_count} connector tool(s) active.",
+                kind="alert",
+                meta="CONNECTOR",
+            )
+
+    @QtCore.Slot(object, object, str)
+    def _apply_workflow_rows(
+        self,
+        wf_items: list[WorkflowListItem],
+        run_items: list[WorkflowRunListItem],
+        status_text: str,
+    ) -> None:
+        self._workflow_model.set_items(wf_items)
+        self._workflow_run_model.set_items(run_items)
+        self._workflow_status_text = status_text
+        self.workflowsChanged.emit()
+
+    @QtCore.Slot(str, str, int, str)
+    def _apply_workflow_updated(
+        self, operation: str, workflow_id: str, _enabled_count: int, error: str
+    ) -> None:
+        self._emit_workflows_snapshot()
+        if operation == "scan" and not error:
+            return
+        if error:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Workflow {operation} ({workflow_id or 'all'}) error: {error}",
+                kind="alert",
+                meta="WORKFLOW",
+            )
+
+    @QtCore.Slot(str, str, str, str, str)
+    def _apply_workflow_triggered(
+        self,
+        _workflow_id: str,
+        workflow_name: str,
+        trigger_source: str,
+        status: str,
+        summary: str,
+    ) -> None:
+        self._emit_workflows_snapshot()
+        self._transcript_model.add_system_note(
+            speaker="system",
+            text=f"{workflow_name} [{trigger_source} -> {status}]: {summary}",
+            kind="alert",
+            meta="WORKFLOW",
+        )
+
+    @QtCore.Slot(object, str)
     def _apply_voices_loaded(self, options: list[dict[str, str]], status_text: str) -> None:
         self._loading_voices = False
         if options:
@@ -870,11 +1160,16 @@ class JarvisBridge(QtCore.QObject):
         self.activeTabChanged.emit()
         if clean == "memory":
             self.refreshMemory(self._memory_query)
+        elif clean == "workflows":
+            self.refreshWorkflows()
+            self.refreshWorkflowRuns()
         elif clean == "audit":
             self.refreshAudit(self._audit_query, self._audit_tier, self._audit_decision)
         elif clean == "plugins":
             self.refreshPlugins()
             self.refreshMcpServers()
+            self.refreshGallery()
+            self.refreshRestConnectors()
         elif clean == "settings":
             self.refreshAudioDevices()
 
@@ -1101,6 +1396,99 @@ class JarvisBridge(QtCore.QObject):
             status = f"{len(facts)} fact(s), {len(episodes)} episode(s)"
         self._evMemoryRows.emit(items, status)
 
+    @QtCore.Slot()
+    def refreshMemoryHistory(self) -> None:
+        """Load recent profile_history revisions for MemoryInspector."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._refresh_memory_history_async())
+
+    async def _refresh_memory_history_async(self) -> None:
+        assert self._session_manager is not None
+        rows = await asyncio.to_thread(
+            self._session_manager.memory_manager.list_fact_history, limit=40
+        )
+        items = [
+            MemoryHistoryListItem(
+                history_id=h.id,
+                fact_id=h.fact_id,
+                category=h.category,
+                key=h.key,
+                old_value=h.old_value,
+                new_value=h.new_value,
+                old_source=h.old_source,
+                new_source=h.new_source,
+                changed_at_utc=h.changed_at_utc,
+            )
+            for h in rows
+        ]
+        self._evMemoryHistoryRows.emit(items)
+
+    @QtCore.Slot(int)
+    def revertMemoryHistory(self, history_id: int) -> None:
+        """Revert a user_profile fact back to a prior revision from profile_history."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._revert_memory_history_async(int(history_id)))
+
+    async def _revert_memory_history_async(self, history_id: int) -> None:
+        assert self._session_manager is not None
+        fact = await self._session_manager.memory_manager.revert_fact_history(history_id)
+        if fact is None:
+            self._evAlert.emit("warning", f"Could not revert history entry #{history_id}.")
+            return
+        await self._refresh_memory_async(self._memory_query)
+        await self._refresh_memory_history_async()
+
+    @QtCore.Slot(str)
+    def exportMemoryBackup(self, path_text: str = "") -> None:
+        """Export memory profile facts, episodes, and history to JSON inside allowed roots."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._export_memory_backup_async(path_text.strip()))
+
+    async def _export_memory_backup_async(self, raw_path: str) -> None:
+        assert self._session_manager is not None
+        target = Path(raw_path) if raw_path else (self._settings.data_path / "memory_backup.json")
+        check = self._session_manager.policy_engine.path_guard.check_path(target)
+        if not check.allowed or check.resolved is None:
+            self._evAlert.emit("error", f"Memory export blocked: {check.reason}")
+            return
+        summary = await self._session_manager.memory_manager.export_backup(check.resolved)
+        self._evAlert.emit(
+            "info",
+            f"Exported {summary['facts']} facts & {summary['episodes']} "
+            f"episodes to {check.resolved}",
+        )
+
+    @QtCore.Slot(str)
+    def importMemoryBackup(self, path_text: str = "") -> None:
+        """Import facts & episodes from a JSON backup inside allowed roots."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._import_memory_backup_async(path_text.strip()))
+
+    async def _import_memory_backup_async(self, raw_path: str) -> None:
+        assert self._session_manager is not None
+        source = Path(raw_path) if raw_path else (self._settings.data_path / "memory_backup.json")
+        check = self._session_manager.policy_engine.path_guard.check_path(source)
+        if not check.allowed or check.resolved is None:
+            self._evAlert.emit("error", f"Memory import blocked: {check.reason}")
+            return
+        if not check.resolved.exists():
+            self._evAlert.emit("warning", f"Backup file not found: {check.resolved}")
+            return
+        try:
+            res = await self._session_manager.memory_manager.import_backup(check.resolved)
+            self._evAlert.emit(
+                "info",
+                f"Imported {res['facts_imported']} facts & {res['episodes_imported']} episodes.",
+            )
+            await self._refresh_memory_async(self._memory_query)
+            await self._refresh_memory_history_async()
+        except Exception as exc:
+            self._evAlert.emit("error", f"Memory import failed: {exc}")
+
     @QtCore.Slot(str, str, str)
     def saveMemoryFact(self, category: str, key: str, value: str) -> None:
         """Create or update a persistent user profile fact from MemoryInspector."""
@@ -1194,14 +1582,18 @@ class JarvisBridge(QtCore.QObject):
 
     @QtCore.Slot(str)
     def setPluginsSubTab(self, sub_tab: str) -> None:
-        """Switch inside Plugins/MCP tab between 'plugins' and 'mcp'."""
+        """Switch inside Plugins/MCP tab between 'plugins', 'mcp', 'gallery', and 'rest'."""
         clean = sub_tab.strip().lower()
-        if clean not in {"plugins", "mcp"} or self._plugins_sub_tab == clean:
+        if clean not in {"plugins", "mcp", "gallery", "rest"} or self._plugins_sub_tab == clean:
             return
         self._plugins_sub_tab = clean
         self.pluginsSubTabChanged.emit()
         if clean == "mcp":
             self.refreshMcpServers()
+        elif clean == "gallery":
+            self.refreshGallery()
+        elif clean == "rest":
+            self.refreshRestConnectors()
         else:
             self.refreshPlugins()
 
@@ -1479,6 +1871,385 @@ class JarvisBridge(QtCore.QObject):
         await self._session_manager.mcp_manager.remove_server(server_id)
         self._emit_mcp_snapshot()
 
+    # ---- App Connector Gallery & Custom REST Builder Slots ----
+
+    @staticmethod
+    def _gallery_row_to_item(row: dict[str, Any]) -> GalleryPresetListItem:
+        tools_txt = ", ".join(row.get("tools") or []) or "none"
+        missing_txt = ", ".join(row.get("missing_secrets") or [])
+        return GalleryPresetListItem(
+            preset_id=str(row["id"]),
+            name=str(row["name"]),
+            kind=str(row["kind"]),
+            category=str(row["category"]),
+            description=str(row["description"]),
+            docs_hint=str(row.get("docs_hint", "")),
+            enabled=bool(row.get("enabled", False)),
+            configured=bool(row.get("configured", False)),
+            missing_summary=missing_txt,
+            secret_fields_json=json.dumps(row.get("secret_fields") or [], ensure_ascii=False),
+            supports_oauth=bool(row.get("supports_oauth", False)),
+            oauth_connected=bool(row.get("oauth_connected", False)),
+            tools_summary=tools_txt,
+            tool_count=int(row.get("tool_count", 0)),
+            mcp_server_id=str(row.get("mcp_server_id", "")),
+            mcp_installed=bool(row.get("mcp_installed", False)),
+            mcp_status=str(row.get("mcp_status", "")),
+            error_message=str(row.get("error") or ""),
+        )
+
+    @staticmethod
+    def _custom_record_to_item(rec: CustomConnectorRecord) -> CustomConnectorListItem:
+        tools_txt = ", ".join(rec.tool_names) if rec.tool_names else "no actions enabled"
+        return CustomConnectorListItem(
+            connector_id=rec.id,
+            name=rec.name,
+            description=rec.description,
+            base_url=rec.base_url,
+            enabled=rec.enabled,
+            allow_local=rec.allow_local,
+            risk_tier=rec.risk_tier or "auto",
+            secret_keys_summary=", ".join(rec.secret_keys),
+            missing_summary=", ".join(rec.missing_secrets),
+            actions_count=rec.actions_count,
+            tools_summary=tools_txt,
+            tool_count=len(rec.tool_names),
+            error_message=rec.error or "",
+            config_json=json.dumps(
+                rec.config.model_dump(mode="json"), indent=2, ensure_ascii=False
+            ),
+        )
+
+    def _emit_gallery_snapshot(self) -> None:
+        if self._session_manager is None:
+            return
+        rows = self._session_manager.connector_manager.list_gallery_statuses()
+        items = [self._gallery_row_to_item(r) for r in rows]
+        active = sum(1 for r in rows if r.get("enabled"))
+        status = f"{len(rows)} gallery presets ({active} active)"
+        self._evGalleryRows.emit(items, status)
+
+    def _emit_rest_snapshot(self) -> None:
+        if self._session_manager is None:
+            return
+        recs = self._session_manager.connector_manager.list_custom_connectors()
+        items = [self._custom_record_to_item(r) for r in recs]
+        enabled = sum(1 for r in recs if r.enabled)
+        status = f"{len(recs)} custom API(s) ({enabled} enabled)"
+        self._evRestRows.emit(items, status)
+
+    @QtCore.Slot()
+    def refreshGallery(self) -> None:
+        """Refresh curated App Connector Gallery items."""
+        self._emit_gallery_snapshot()
+
+    @QtCore.Slot(str, str, bool)
+    def configureGallerySecret(self, preset_id: str, values_json: str, enable: bool = True) -> None:
+        """Save DPAPI-encrypted preset credentials and optionally enable the connector."""
+        if self._session_manager is None:
+            return
+        try:
+            raw = json.loads(values_json or "{}")
+            values = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except Exception as exc:
+            self._evAlert.emit("error", f"Invalid credentials JSON: {exc}")
+            return
+        self._dispatch(self._configure_gallery_async(preset_id.strip(), values, bool(enable)))
+
+    async def _configure_gallery_async(
+        self, preset_id: str, values: dict[str, str], enable: bool
+    ) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.configure_gallery_secrets(
+                preset_id, values, enable=enable
+            )
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"Gallery setup failed ({preset_id}): {exc}")
+        self._emit_gallery_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def toggleGalleryPreset(self, preset_id: str, enabled: bool) -> None:
+        """Enable or disable a Gallery preset live."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._toggle_gallery_async(preset_id.strip(), bool(enabled)))
+
+    async def _toggle_gallery_async(self, preset_id: str, enabled: bool) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.toggle_gallery_preset(preset_id, enabled)
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"Gallery toggle failed ({preset_id}): {exc}")
+        self._emit_gallery_snapshot()
+
+    @QtCore.Slot(str, str)
+    def connectGoogleOAuth(self, client_id: str = "", client_secret: str = "") -> None:
+        """Start Google Workspace PKCE loopback browser authorization."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._connect_google_oauth_async(client_id.strip(), client_secret.strip()))
+
+    async def _connect_google_oauth_async(self, client_id: str, client_secret: str) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.start_google_oauth(
+                client_id=client_id or None,
+                client_secret=client_secret or None,
+            )
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"Google OAuth failed: {exc}")
+        self._emit_gallery_snapshot()
+
+    @QtCore.Slot(str, str)
+    def installMcpPreset(self, preset_id: str, params_json: str = "{}") -> None:
+        """Install a curated 1-click MCP preset from the App Gallery."""
+        if self._session_manager is None:
+            return
+        try:
+            raw = json.loads(params_json or "{}")
+            params = {str(k): str(v) for k, v in raw.items()} if isinstance(raw, dict) else {}
+        except Exception as exc:
+            self._evAlert.emit("error", f"Invalid preset parameters JSON: {exc}")
+            return
+        self._dispatch(self._install_mcp_preset_async(preset_id.strip(), params))
+
+    async def _install_mcp_preset_async(self, preset_id: str, params: dict[str, str]) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.install_mcp_preset(preset_id, params)
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"MCP preset install failed ({preset_id}): {exc}")
+        self._emit_gallery_snapshot()
+        self._emit_mcp_snapshot()
+
+    @QtCore.Slot()
+    def refreshRestConnectors(self) -> None:
+        """Refresh declarative Custom REST / Webhook connectors list."""
+        self._emit_rest_snapshot()
+
+    @QtCore.Slot(str, str)
+    def saveRestConnector(self, config_json: str, secrets_json: str = "{}") -> None:
+        """Validate, encrypt any supplied secrets via DPAPI, and hot-reload Custom REST tools."""
+        if self._session_manager is None:
+            return
+        try:
+            cfg = CustomConnectorConfig.model_validate_json(config_json)
+            raw_sec = json.loads(secrets_json or "{}")
+            secrets = (
+                {str(k): str(v) for k, v in raw_sec.items()} if isinstance(raw_sec, dict) else {}
+            )
+        except Exception as exc:
+            self._rest_status_text = f"Invalid REST config: {exc}"
+            self.restChanged.emit()
+            self._evAlert.emit("error", f"Invalid REST connector config: {exc}")
+            return
+        self._dispatch(self._save_rest_async(cfg, secrets))
+
+    async def _save_rest_async(self, cfg: CustomConnectorConfig, secrets: dict[str, str]) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.add_or_update_custom_connector(
+                cfg, secrets=secrets
+            )
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"Failed to save REST connector '{cfg.id}': {exc}")
+        self._emit_rest_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def toggleRestConnector(self, connector_id: str, enabled: bool) -> None:
+        """Enable or disable a Custom REST connector live."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._toggle_rest_async(connector_id.strip(), bool(enabled)))
+
+    async def _toggle_rest_async(self, connector_id: str, enabled: bool) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.connector_manager.toggle_custom_connector(
+                connector_id, enabled
+            )
+            self.refreshToolRisks("")
+        except Exception as exc:
+            self._evAlert.emit("error", f"REST toggle failed ({connector_id}): {exc}")
+        self._emit_rest_snapshot()
+
+    @QtCore.Slot(str)
+    def removeRestConnector(self, connector_id: str) -> None:
+        """Remove a Custom REST connector from data/connectors.json."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._remove_rest_async(connector_id.strip()))
+
+    async def _remove_rest_async(self, connector_id: str) -> None:
+        assert self._session_manager is not None
+        await self._session_manager.connector_manager.remove_custom_connector(connector_id)
+        self.refreshToolRisks("")
+        self._emit_rest_snapshot()
+
+    # ---- Scheduled Routines & Event Workflows Slots ----
+
+    @staticmethod
+    def _wf_snapshot_to_item(snap: WorkflowStatusSnapshot) -> WorkflowListItem:
+        return WorkflowListItem(
+            workflow_id=snap.id,
+            name=snap.name,
+            description=snap.description,
+            enabled=snap.enabled,
+            allow_unattended_tier2=snap.allow_unattended_tier2,
+            cooldown_seconds=snap.cooldown_seconds,
+            quiet_hours_bypass=snap.quiet_hours_bypass,
+            trigger_type=snap.trigger_type,
+            trigger_summary=snap.trigger_summary,
+            steps_count=snap.steps_count,
+            next_run_local=snap.next_run_local,
+            last_run_utc=snap.last_run_utc,
+            last_status=snap.last_status,
+            config_json=json.dumps(
+                snap.config.model_dump(mode="json"), indent=2, ensure_ascii=False
+            ),
+        )
+
+    @staticmethod
+    def _wf_run_to_item(run: WorkflowRunRecord) -> WorkflowRunListItem:
+        return WorkflowRunListItem(
+            run_id=run.id,
+            workflow_id=run.workflow_id,
+            workflow_name=run.workflow_name,
+            trigger_source=run.trigger_source,
+            started_at_utc=run.started_at_utc,
+            finished_at_utc=run.finished_at_utc,
+            status=run.status,
+            summary=run.summary,
+            error_message=run.error,
+        )
+
+    def _emit_workflows_snapshot(self) -> None:
+        if self._session_manager is None:
+            return
+        we = self._session_manager.workflow_engine
+        snaps = we.list_workflows()
+        runs = we.recent_runs(limit=30)
+        wf_items = [self._wf_snapshot_to_item(s) for s in snaps]
+        run_items = [self._wf_run_to_item(r) for r in runs]
+        status = f"{len(wf_items)} workflow(s) ({we.enabled_count()} active)"
+        self._evWorkflowRows.emit(wf_items, run_items, status)
+
+    @QtCore.Slot()
+    def refreshWorkflows(self) -> None:
+        """Refresh scheduled & event-driven workflow cards and recent runs."""
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot()
+    def refreshWorkflowRuns(self) -> None:
+        """Refresh execution history rows."""
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str)
+    def installWorkflowTemplate(self, template_id: str) -> None:
+        """Install & enable one curated starter workflow template."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._install_wf_template_async(template_id.strip()))
+
+    async def _install_wf_template_async(self, template_id: str) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.workflow_engine.install_template(template_id, enabled=True)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Template install failed ({template_id}): {exc}")
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str)
+    def saveWorkflow(self, config_json: str) -> None:
+        """Validate, save to data/workflows.json, and schedule a workflow definition."""
+        if self._session_manager is None:
+            return
+        try:
+            cfg = WorkflowDefinition.model_validate_json(config_json)
+        except Exception as exc:
+            self._workflow_status_text = f"Invalid workflow config: {exc}"
+            self.workflowsChanged.emit()
+            self._evAlert.emit("error", f"Invalid workflow config: {exc}")
+            return
+        self._dispatch(self._save_workflow_async(cfg))
+
+    async def _save_workflow_async(self, cfg: WorkflowDefinition) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.workflow_engine.add_or_update_workflow(cfg)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Failed to save workflow '{cfg.id}': {exc}")
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def toggleWorkflow(self, workflow_id: str, enabled: bool) -> None:
+        """Enable or pause a workflow cleanly."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._toggle_workflow_async(workflow_id.strip(), bool(enabled)))
+
+    async def _toggle_workflow_async(self, workflow_id: str, enabled: bool) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.workflow_engine.toggle_workflow(workflow_id, enabled)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Workflow toggle failed ({workflow_id}): {exc}")
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def setWorkflowUnattended(self, workflow_id: str, allow_unattended: bool) -> None:
+        """Toggle explicit pre-authorized Tier-2 unattended permission on one workflow."""
+        if self._session_manager is None:
+            return
+        self._dispatch(
+            self._set_workflow_unattended_async(workflow_id.strip(), bool(allow_unattended))
+        )
+
+    async def _set_workflow_unattended_async(
+        self, workflow_id: str, allow_unattended: bool
+    ) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.workflow_engine.set_unattended_tier2(
+                workflow_id, allow_unattended
+            )
+        except Exception as exc:
+            self._evAlert.emit("error", f"Unattended Tier-2 update failed ({workflow_id}): {exc}")
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str)
+    def runWorkflowNow(self, workflow_id: str) -> None:
+        """Execute one workflow immediately and refresh history."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._run_workflow_now_async(workflow_id.strip()))
+
+    async def _run_workflow_now_async(self, workflow_id: str) -> None:
+        assert self._session_manager is not None
+        try:
+            await self._session_manager.workflow_engine.run_now(workflow_id)
+        except Exception as exc:
+            self._evAlert.emit("error", f"Workflow run failed ({workflow_id}): {exc}")
+        self._emit_workflows_snapshot()
+
+    @QtCore.Slot(str)
+    def removeWorkflow(self, workflow_id: str) -> None:
+        """Delete a workflow definition and its scheduling cursor."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._remove_workflow_async(workflow_id.strip()))
+
+    async def _remove_workflow_async(self, workflow_id: str) -> None:
+        assert self._session_manager is not None
+        await self._session_manager.workflow_engine.remove_workflow(workflow_id)
+        self._emit_workflows_snapshot()
+
     # ---- Settings Drawer Slots ----
 
     @QtCore.Slot()
@@ -1656,6 +2427,102 @@ class JarvisBridge(QtCore.QObject):
         if self._session_manager is not None and clean_target in {"primary", "active_window"}:
             self._dispatch(self._session_manager.vision_controller.set_target(clean_target))
 
+    @QtCore.Slot(str)
+    def saveGeminiApiKey(self, raw_key: str) -> None:
+        """Encrypt and save GEMINI_API_KEY via Windows DPAPI and update live settings."""
+        clean = raw_key.strip()
+        if not clean:
+            self._settings_status_text = "Enter a non-empty GEMINI_API_KEY before saving."
+            self.settingsChanged.emit()
+            return
+        try:
+            DPAPISecretStore(self._settings.secrets_dpapi_path).set_secret("GEMINI_API_KEY", clean)
+            self._settings.gemini_api_key = SecretStr(clean)
+            self._settings_status_text = (
+                f"Saved GEMINI_API_KEY encrypted to {self._settings.secrets_dpapi_path.name}."
+            )
+        except Exception as exc:
+            self._settings_status_text = f"DPAPI secret save failed: {exc}"
+        self.settingsChanged.emit()
+
+    @QtCore.Slot()
+    def clearStoredApiKey(self) -> None:
+        """Delete DPAPI-stored GEMINI_API_KEY cleanly."""
+        try:
+            removed = DPAPISecretStore(self._settings.secrets_dpapi_path).delete_secret(
+                "GEMINI_API_KEY"
+            )
+            self._settings_status_text = (
+                "Cleared encrypted DPAPI GEMINI_API_KEY."
+                if removed
+                else "No DPAPI GEMINI_API_KEY stored."
+            )
+        except Exception as exc:
+            self._settings_status_text = f"Failed to clear DPAPI key: {exc}"
+        self.settingsChanged.emit()
+
+    @QtCore.Slot(str)
+    def refreshToolRisks(self, query: str = "") -> None:
+        """Refresh PC control per-tool risk ranking list filtered by query."""
+        if self._session_manager is None:
+            return
+        needle = query.strip().lower()
+        overrides = self._session_manager.policy_engine.get_tool_tier_overrides()
+        items: list[ToolRiskListItem] = []
+        for tool in self._session_manager.tool_registry.list_tools():
+            category = type(tool).__module__.rsplit(".", 1)[-1].replace("_", " ")
+            default_tier = tool.risk_tier.value
+            override_tier = overrides.get(tool.name, "default")
+            effective_tier = default_tier if override_tier == "default" else override_tier
+            if needle and needle not in tool.name.lower() and needle not in category.lower():
+                continue
+            items.append(
+                ToolRiskListItem(
+                    tool_name=tool.name,
+                    category=category,
+                    default_tier=default_tier,
+                    override_tier=override_tier,
+                    effective_tier=effective_tier,
+                    description=tool.description,
+                )
+            )
+        self._evToolRiskRows.emit(items)
+
+    @QtCore.Slot(str, str)
+    def setToolRiskTier(self, tool_name: str, tier: str) -> None:
+        """Apply custom PC control ranking ('safe'/'confirm'/'restricted'/'disabled'/'default')."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._set_tool_risk_tier_async(tool_name.strip(), tier.strip().lower()))
+
+    async def _set_tool_risk_tier_async(self, tool_name: str, tier: str) -> None:
+        assert self._session_manager is not None
+        try:
+            applied = await self._session_manager.set_tool_risk_tier(tool_name, tier)
+            self.refreshToolRisks("")
+            label = applied or "default"
+            self._evSettingsFeedback.emit(
+                f"PC tool '{tool_name}' ranked -> {label.upper()} (live synced).",
+                self._half_duplex,
+            )
+        except Exception as exc:
+            self._evAlert.emit("error", f"Tool rank update failed ({tool_name}): {exc}")
+
+    @QtCore.Slot()
+    def resetToolRiskTiers(self) -> None:
+        """Reset all built-in PC control rankings back to default tiers."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._reset_tool_risk_tiers_async())
+
+    async def _reset_tool_risk_tiers_async(self) -> None:
+        assert self._session_manager is not None
+        await self._session_manager.reset_tool_risk_tiers()
+        self.refreshToolRisks("")
+        self._evSettingsFeedback.emit(
+            "Reset all PC control tool rankings to defaults.", self._half_duplex
+        )
+
     @QtCore.Slot()
     def saveDefaults(self) -> None:
         """Persist non-secret runtime defaults to gitignored data/user_settings.yaml."""
@@ -1743,10 +2610,33 @@ class JarvisBridge(QtCore.QObject):
             if should_toggle:
                 self.toggleIncognito()
             return
-        if cmd in {"/memory", "/audit", "/plugins", "/mcp", "/settings", "/live"}:
-            target_tab = "plugins" if cmd == "/mcp" else cmd.lstrip("/")
+        if cmd in {
+            "/memory",
+            "/workflows",
+            "/audit",
+            "/plugins",
+            "/mcp",
+            "/gallery",
+            "/rest",
+            "/settings",
+            "/live",
+        }:
+            target_tab = "plugins" if cmd in {"/mcp", "/gallery", "/rest"} else cmd.lstrip("/")
             self.setActiveTab(target_tab)
-            if cmd == "/memory" and arg:
+            if cmd == "/workflows" and arg:
+                sub_parts = arg.split()
+                sub = sub_parts[0].lower()
+                if sub == "install" and len(sub_parts) >= 2:
+                    self.installWorkflowTemplate(sub_parts[1])
+                elif sub == "enable" and len(sub_parts) >= 2:
+                    self.toggleWorkflow(sub_parts[1], True)
+                elif sub == "disable" and len(sub_parts) >= 2:
+                    self.toggleWorkflow(sub_parts[1], False)
+                elif sub == "run" and len(sub_parts) >= 2:
+                    self.runWorkflowNow(sub_parts[1])
+                elif sub == "remove" and len(sub_parts) >= 2:
+                    self.removeWorkflow(sub_parts[1])
+            elif cmd == "/memory" and arg:
                 self.refreshMemory(arg)
             elif cmd == "/plugins":
                 self.setPluginsSubTab("plugins")
@@ -1772,6 +2662,28 @@ class JarvisBridge(QtCore.QObject):
                         self.toggleMcpEnabled(sub_parts[1], False)
                     elif sub == "remove" and len(sub_parts) > 1:
                         self.removeMcpServer(sub_parts[1])
+            elif cmd == "/gallery":
+                self.setPluginsSubTab("gallery")
+                if arg:
+                    sub_parts = arg.split()
+                    sub = sub_parts[0].lower()
+                    if sub == "enable" and len(sub_parts) > 1:
+                        self.toggleGalleryPreset(sub_parts[1], True)
+                    elif sub == "disable" and len(sub_parts) > 1:
+                        self.toggleGalleryPreset(sub_parts[1], False)
+                    elif sub == "install" and len(sub_parts) > 1:
+                        self.installMcpPreset(sub_parts[1], "{}")
+            elif cmd == "/rest":
+                self.setPluginsSubTab("rest")
+                if arg:
+                    sub_parts = arg.split()
+                    sub = sub_parts[0].lower()
+                    if sub == "enable" and len(sub_parts) > 1:
+                        self.toggleRestConnector(sub_parts[1], True)
+                    elif sub == "disable" and len(sub_parts) > 1:
+                        self.toggleRestConnector(sub_parts[1], False)
+                    elif sub == "remove" and len(sub_parts) > 1:
+                        self.removeRestConnector(sub_parts[1])
             return
         self._apply_alert("info", f"Unknown GUI command: {cmd}")
 
@@ -1785,6 +2697,10 @@ class JarvisBridge(QtCore.QObject):
 
 __all__ = [
     "AuditListModel",
+    "CustomConnectorListItem",
+    "CustomConnectorListModel",
+    "GalleryPresetListItem",
+    "GalleryPresetListModel",
     "JarvisBridge",
     "MCPServerListItem",
     "MCPServerListModel",
@@ -1794,4 +2710,8 @@ __all__ = [
     "PluginListModel",
     "TranscriptEntry",
     "TranscriptListModel",
+    "WorkflowListItem",
+    "WorkflowListModel",
+    "WorkflowRunListItem",
+    "WorkflowRunListModel",
 ]

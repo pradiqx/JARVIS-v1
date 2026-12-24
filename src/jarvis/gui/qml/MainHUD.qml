@@ -29,9 +29,10 @@ Window {
 
     function tabIndex() {
         if (jarvisBridge.activeTab === "memory") return 1
-        if (jarvisBridge.activeTab === "audit") return 2
-        if (jarvisBridge.activeTab === "plugins") return 3
-        if (jarvisBridge.activeTab === "settings") return 4
+        if (jarvisBridge.activeTab === "workflows") return 2
+        if (jarvisBridge.activeTab === "audit") return 3
+        if (jarvisBridge.activeTab === "plugins") return 4
+        if (jarvisBridge.activeTab === "settings") return 5
         return 0
     }
 
@@ -195,29 +196,32 @@ Window {
             // ---- Command Center Navigation Tabs ----
             RowLayout {
                 Layout.fillWidth: true
-                spacing: 6
+                spacing: 5
 
                 Repeater {
                     model: [
                         {"id": "live", "label": "Live"},
                         {"id": "memory", "label": "Memory"},
+                        {"id": "workflows", "label": "Workflows"},
                         {"id": "audit", "label": "Audit"},
-                        {"id": "plugins", "label": "Plugins / MCP"},
+                        {"id": "plugins", "label": "Plugins"},
                         {"id": "settings", "label": "Settings"}
                     ]
                     delegate: Button {
                         required property var modelData
                         Layout.fillWidth: true
+                        Layout.minimumWidth: 0
                         implicitHeight: 28
                         text: modelData.label
                         onClicked: jarvisBridge.setActiveTab(modelData.id)
                         contentItem: Text {
                             text: parent.text
                             color: jarvisBridge.activeTab === modelData.id ? "#04161F" : "#BDD6E8"
-                            font.pixelSize: 11
+                            font.pixelSize: 10
                             font.bold: jarvisBridge.activeTab === modelData.id
                             horizontalAlignment: Text.AlignHCenter
                             verticalAlignment: Text.AlignVCenter
+                            elide: Text.ElideRight
                         }
                         background: Rectangle {
                             radius: 7
@@ -488,13 +492,16 @@ Window {
                 // 1. Memory Inspector
                 MemoryInspector {}
 
-                // 2. Audit Viewer
+                // 2. Scheduled Routines & Event Workflows
+                WorkflowsManager {}
+
+                // 3. Audit Viewer
                 AuditViewer {}
 
-                // 3. Plugins & MCP Manager
+                // 4. Plugins & MCP Manager
                 PluginMCPManager {}
 
-                // 4. Settings Drawer
+                // 5. Settings Drawer
                 SettingsDrawer {}
             }
 

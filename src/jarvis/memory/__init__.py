@@ -14,7 +14,7 @@ from jarvis.memory.embeddings import (
     unpack_embedding,
 )
 from jarvis.memory.memory_manager import MemoryManager
-from jarvis.memory.profile_store import ProfileFact, ProfileStore
+from jarvis.memory.profile_store import ProfileFact, ProfileHistoryEntry, ProfileStore
 from jarvis.memory.semantic_store import (
     EpisodeRecord,
     MemoryMatch,
@@ -34,6 +34,7 @@ __all__ = [
     "MemoryMatch",
     "OnnxMultilingualEmbedder",
     "ProfileFact",
+    "ProfileHistoryEntry",
     "ProfileStore",
     "SemanticMemoryStore",
     "TextEmbedder",

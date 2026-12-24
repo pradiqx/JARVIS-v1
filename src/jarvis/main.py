@@ -106,7 +106,9 @@ def run_env_check(settings: JarvisSettings | None = None) -> EnvCheckReport:
         )
     }
 
-    key_source, key_conflict = describe_gemini_key_source(cfg.env_file_path)
+    key_source, key_conflict = describe_gemini_key_source(
+        cfg.env_file_path, dpapi_path=cfg.secrets_dpapi_path
+    )
     ollama_found = shutil.which("ollama") is not None
     ollama_reachable, ollama_model_ready = _probe_ollama_status(
         cfg.offline.ollama_base_url,
@@ -152,6 +154,7 @@ def format_env_report(report: EnvCheckReport) -> str:
     else:
         source_labels = {
             "dotenv": ".env",
+            "dpapi": "Windows DPAPI encrypted",
             "os_env": "os_env",
             "both_match": ".env + os_env",
         }

@@ -24,6 +24,33 @@ from jarvis.tools.builtin.assistant_meta import (
     RememberFactTool,
     SetIncognitoModeTool,
 )
+from jarvis.tools.builtin.browser_cdp import (
+    BrowserActTool,
+    BrowserBackend,
+    BrowserInspectDomTool,
+    BrowserNavigateTool,
+    BrowserSessionManager,
+    BrowserTab,
+    BrowserTabsTool,
+    CDPSessionClient,
+    build_browser_tools,
+    find_chromium_executable,
+    is_playwright_available,
+)
+from jarvis.tools.builtin.desktop_bridges import (
+    ExplorerBackend,
+    ExplorerBridgeTool,
+    ExplorerWindowInfo,
+    MediaBackend,
+    MediaControlTool,
+    MediaSessionStatus,
+    OfficeBackend,
+    OfficeBridgeTool,
+    OfficeStatus,
+    WindowsExplorerBackend,
+    WindowsMediaBackend,
+    WindowsOfficeBackend,
+)
 from jarvis.tools.builtin.files_clipboard import (
     ClipboardBackend,
     ClipboardTool,
@@ -58,6 +85,15 @@ from jarvis.tools.builtin.screen_vision import (
     WindowBounds,
     WindowsScreenCaptureBackend,
 )
+from jarvis.tools.builtin.semantic_uia import (
+    ControlUIElementTool,
+    InspectUIControlsTool,
+    SemanticUIABackend,
+    UIActionOutcome,
+    UIControlNode,
+    UIInspectionResult,
+    WindowsSemanticUIABackend,
+)
 from jarvis.tools.builtin.shell_runner import (
     RunPowerShellTool,
     ShellBackend,
@@ -88,11 +124,13 @@ from jarvis.tools.builtin.web_tools import (
     WebSearchTool,
     validate_public_http_url_syntax,
 )
+from jarvis.tools.builtin.workflows_tool import ManageWorkflowsArgs, ManageWorkflowsTool
 
 if TYPE_CHECKING:
     from jarvis.config.settings import JarvisSettings
     from jarvis.memory.memory_manager import MemoryManager
     from jarvis.tools.registry import ToolRegistry
+    from jarvis.workflows.engine import WorkflowEngine
 
 
 def register_default_tools(
@@ -109,8 +147,14 @@ def register_default_tools(
     clipboard_backend: ClipboardBackend | None = None,
     shell_backend: ShellBackend | None = None,
     ui_backend: UIAutomationBackend | None = None,
+    semantic_uia_backend: SemanticUIABackend | None = None,
+    explorer_backend: ExplorerBackend | None = None,
+    media_backend: MediaBackend | None = None,
+    office_backend: OfficeBackend | None = None,
+    browser_backend: BrowserBackend | None = None,
+    workflow_engine: WorkflowEngine | None = None,
 ) -> ProductivityStore:
-    """Register all built-in Inch 6, Inch 7, Inch 8, and Inch 9 tools if absent."""
+    """Register all built-in Inch 6-19 tools if absent."""
     store = productivity_store or ProductivityStore(settings.db_path)
     sys_backend = system_backend or WindowsSystemBackend(workspace_root=settings.jarvis_home)
     launcher_backend = app_backend or WindowsAppLauncherBackend()
@@ -118,6 +162,19 @@ def register_default_tools(
     clip_backend = clipboard_backend or WindowsClipboardBackend()
     ps_backend = shell_backend or WindowsPowerShellBackend()
     auto_backend = ui_backend or WindowsUIAutomationBackend()
+    sem_uia = semantic_uia_backend or WindowsSemanticUIABackend(
+        blocked_patterns=settings.vision.blocked_window_patterns,
+        app_backend=launcher_backend
+        if isinstance(launcher_backend, WindowsAppLauncherBackend)
+        else None,
+        input_backend=auto_backend,
+    )
+    exp_backend = explorer_backend or WindowsExplorerBackend()
+    med_backend = media_backend or WindowsMediaBackend()
+    off_backend = office_backend or WindowsOfficeBackend(
+        blocked_patterns=settings.vision.blocked_window_patterns
+    )
+    cdp_backend = browser_backend or BrowserSessionManager(settings)
 
     defaults = [
         EnterSleepModeTool(on_sleep_requested=on_sleep_requested),
@@ -157,6 +214,12 @@ def register_default_tools(
         TypeTextTool(backend=auto_backend),
         PressHotkeyTool(backend=auto_backend),
         ScrollScreenTool(backend=auto_backend),
+        InspectUIControlsTool(backend=sem_uia),
+        ControlUIElementTool(backend=sem_uia),
+        ExplorerBridgeTool(backend=exp_backend),
+        MediaControlTool(backend=med_backend),
+        OfficeBridgeTool(backend=off_backend),
+        *build_browser_tools(cdp_backend),
     ]
     if memory_manager is not None:
         defaults.extend(
@@ -174,6 +237,8 @@ def register_default_tools(
                 LookAtScreenTool(controller=screen_vision_controller),
             ]
         )
+    if workflow_engine is not None:
+        defaults.append(ManageWorkflowsTool(engine=workflow_engine))
     for tool in defaults:
         if registry.get(tool.name) is None:
             registry.register(tool)
@@ -185,13 +250,25 @@ __all__ = [
     "AlertRecord",
     "AppLauncherBackend",
     "AudioVolumeTool",
+    "BrowserActTool",
+    "BrowserBackend",
+    "BrowserInspectDomTool",
+    "BrowserNavigateTool",
+    "BrowserSessionManager",
+    "BrowserTab",
+    "BrowserTabsTool",
+    "CDPSessionClient",
     "CaptureOutcome",
     "ClipboardBackend",
     "ClipboardTool",
     "CloseAppTool",
+    "ControlUIElementTool",
     "DeleteFileTool",
     "EnterSleepModeArgs",
     "EnterSleepModeTool",
+    "ExplorerBackend",
+    "ExplorerBridgeTool",
+    "ExplorerWindowInfo",
     "FetchWebpageTool",
     "FileOpsBackend",
     "FocusAppTool",
@@ -200,14 +277,23 @@ __all__ = [
     "GetSystemStatusTool",
     "GetUIInfoTool",
     "GetWeatherTool",
+    "InspectUIControlsTool",
     "ListDirectoryTool",
     "ListRunningAppsTool",
     "LookAtScreenTool",
     "ManageAlertsTool",
     "ManageNotesTasksTool",
+    "ManageWorkflowsArgs",
+    "ManageWorkflowsTool",
+    "MediaBackend",
+    "MediaControlTool",
+    "MediaSessionStatus",
     "MouseClickTool",
     "MoveCopyFileTool",
     "NoteTaskRecord",
+    "OfficeBackend",
+    "OfficeBridgeTool",
+    "OfficeStatus",
     "OpenAppTool",
     "OpenUrlTool",
     "OrganizeFolderTool",
@@ -225,6 +311,7 @@ __all__ = [
     "ScreenVisionController",
     "ScrollScreenTool",
     "SearchFilesTool",
+    "SemanticUIABackend",
     "SetAlarmTool",
     "SetIncognitoModeTool",
     "SetScreenVisionTool",
@@ -233,18 +320,28 @@ __all__ = [
     "ShellExecutionOutput",
     "SystemBackend",
     "TypeTextTool",
+    "UIActionOutcome",
     "UIAutomationBackend",
+    "UIControlNode",
     "UIInfo",
+    "UIInspectionResult",
     "WebSearchTool",
     "WindowBounds",
     "WindowsAppLauncherBackend",
     "WindowsClipboardBackend",
+    "WindowsExplorerBackend",
     "WindowsFileOpsBackend",
+    "WindowsMediaBackend",
+    "WindowsOfficeBackend",
     "WindowsPowerShellBackend",
     "WindowsScreenCaptureBackend",
+    "WindowsSemanticUIABackend",
     "WindowsSystemBackend",
     "WindowsUIAutomationBackend",
     "WriteTextFileTool",
+    "build_browser_tools",
+    "find_chromium_executable",
+    "is_playwright_available",
     "register_default_tools",
     "validate_public_http_url_syntax",
 ]

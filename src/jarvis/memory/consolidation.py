@@ -95,14 +95,23 @@ class MemoryConsolidator:
         self._client_factory = client_factory or _default_genai_factory
         self._http_factory = http_client_factory or _default_http_factory
 
-    async def extract(self, transcript: str) -> tuple[ConsolidationPayload | None, str]:
+    async def extract(
+        self,
+        transcript: str,
+        *,
+        prefer_offline: bool = False,
+    ) -> tuple[ConsolidationPayload | None, str]:
         """Extract ConsolidationPayload via gemini-4-hydrogen, falling back to local Ollama."""
         clean = transcript.strip()
         if not clean:
             return None, "empty"
 
         timeout = float(self._settings.memory.consolidation_timeout_seconds)
-        if self._settings.has_gemini_api_key and self._settings.gemini_api_key is not None:
+        if (
+            not prefer_offline
+            and self._settings.has_gemini_api_key
+            and self._settings.gemini_api_key is not None
+        ):
             for attempt in range(2):
                 try:
                     async with asyncio.timeout(timeout):

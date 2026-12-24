@@ -107,7 +107,7 @@ class ToolCallRequestedEvent(BaseEvent):
 
 
 class ConfirmationRequiredEvent(BaseEvent):
-    """Emitted when a Tier-2 action awaits explicit voice or GUI confirmation."""
+    """Emitted when a Tier-2 or Tier-3 action awaits explicit confirmation."""
 
     request_id: str
     tool_name: str
@@ -115,6 +115,9 @@ class ConfirmationRequiredEvent(BaseEvent):
     risk_tier: str = "confirm"
     timeout_seconds: int = 30
     arguments: dict[str, Any] = Field(default_factory=dict)
+    step: int = 1
+    total_steps: int = 1
+    warning_message: str = ""
 
 
 class ConfirmationResponseEvent(BaseEvent):
@@ -186,3 +189,50 @@ class MCPUpdatedEvent(BaseEvent):
     connected_count: int = 0
     tool_count: int = 0
     error: str | None = None
+
+
+class ConnectorsUpdatedEvent(BaseEvent):
+    """Emitted when Gallery presets, OAuth logins, or Custom REST connectors change."""
+
+    operation: Literal[
+        "scan",
+        "enable",
+        "disable",
+        "add",
+        "update",
+        "remove",
+        "oauth",
+        "error",
+    ]
+    connector_id: str | None = None
+    active_count: int = 0
+    tool_count: int = 0
+    error: str | None = None
+
+
+class WorkflowUpdatedEvent(BaseEvent):
+    """Emitted when workflow definitions change or execute."""
+
+    operation: Literal[
+        "scan",
+        "add",
+        "update",
+        "enable",
+        "disable",
+        "remove",
+        "run",
+        "error",
+    ]
+    workflow_id: str | None = None
+    enabled_count: int = 0
+    error: str | None = None
+
+
+class WorkflowTriggeredEvent(BaseEvent):
+    """Emitted when a scheduled routine or proactive event workflow finishes a run."""
+
+    workflow_id: str
+    workflow_name: str
+    trigger_source: str
+    status: Literal["succeeded", "partial", "skipped_unattended", "failed"]
+    summary: str = ""

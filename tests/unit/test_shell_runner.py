@@ -83,7 +83,14 @@ async def test_run_powershell_safety_filters_and_redaction(tmp_path: Path) -> No
         "Set-ExecutionPolicy Unrestricted",
         "Stop-Computer -Force",
         "Get-Content .env",
+        "Get-Content data\\secrets.dpapi",
         "type data\\jarvis_memory.db",
+        "i`e`x 'whoami'",
+        "& ('i'+'ex') 'whoami'",
+        "[scriptblock]::Create('dir')",
+        "[Convert]::FromBase64String('abc')",
+        "Get-ChildItem Env:",
+        "Write-Output $env:GEMINI_API_KEY",
     ):
         err = tool.validate_safety(RunPowerShellArgs(command=blocked))
         assert err is not None, f"Expected block for: {blocked}"

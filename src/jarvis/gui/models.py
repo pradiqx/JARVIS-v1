@@ -85,6 +85,112 @@ class MCPServerListItem:
     timeout_seconds: float
 
 
+@dataclass(frozen=True)
+class ToolRiskListItem:
+    """Normalized built-in/registered PC tool risk ranking row for SettingsDrawer."""
+
+    tool_name: str
+    category: str
+    default_tier: str
+    override_tier: str
+    effective_tier: str
+    description: str
+
+
+@dataclass(frozen=True)
+class MemoryHistoryListItem:
+    """Normalized profile_history revision row for MemoryInspector."""
+
+    history_id: int
+    fact_id: int
+    category: str
+    key: str
+    old_value: str
+    new_value: str
+    old_source: str
+    new_source: str
+    changed_at_utc: str
+
+
+@dataclass(frozen=True)
+class GalleryPresetListItem:
+    """Normalized App Connector Gallery card displayed inside ConnectorGalleryView.qml."""
+
+    preset_id: str
+    name: str
+    kind: str
+    category: str
+    description: str
+    docs_hint: str
+    enabled: bool
+    configured: bool
+    missing_summary: str
+    secret_fields_json: str
+    supports_oauth: bool
+    oauth_connected: bool
+    tools_summary: str
+    tool_count: int
+    mcp_server_id: str
+    mcp_installed: bool
+    mcp_status: str
+    error_message: str
+
+
+@dataclass(frozen=True)
+class CustomConnectorListItem:
+    """Normalized custom REST/Webhook connector card displayed inside RestBuilderView.qml."""
+
+    connector_id: str
+    name: str
+    description: str
+    base_url: str
+    enabled: bool
+    allow_local: bool
+    risk_tier: str
+    secret_keys_summary: str
+    missing_summary: str
+    actions_count: int
+    tools_summary: str
+    tool_count: int
+    error_message: str
+    config_json: str
+
+
+@dataclass(frozen=True)
+class WorkflowListItem:
+    """Normalized scheduled/event workflow card displayed inside WorkflowsManager.qml."""
+
+    workflow_id: str
+    name: str
+    description: str
+    enabled: bool
+    allow_unattended_tier2: bool
+    cooldown_seconds: int
+    quiet_hours_bypass: bool
+    trigger_type: str
+    trigger_summary: str
+    steps_count: int
+    next_run_local: str
+    last_run_utc: str
+    last_status: str
+    config_json: str
+
+
+@dataclass(frozen=True)
+class WorkflowRunListItem:
+    """Normalized workflow execution log entry displayed inside WorkflowsManager.qml."""
+
+    run_id: int
+    workflow_id: str
+    workflow_name: str
+    trigger_source: str
+    started_at_utc: str
+    finished_at_utc: str
+    status: str
+    summary: str
+    error_message: str
+
+
 class TranscriptListModel(QtCore.QAbstractListModel):
     """QAbstractListModel supporting in-place streaming deltas and Tamil UTF-8 text."""
 
@@ -620,4 +726,490 @@ class MCPServerListModel(QtCore.QAbstractListModel):
 
     def items(self) -> list[MCPServerListItem]:
         """Return shallow copy of displayed MCP server cards."""
+        return list(self._items)
+
+
+class ToolRiskListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for per-tool custom PC control risk rankings."""
+
+    ToolNameRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    CategoryRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    DefaultTierRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    OverrideTierRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    EffectiveTierRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    DescriptionRole = QtCore.Qt.ItemDataRole.UserRole + 6
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[ToolRiskListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.ToolNameRole: QtCore.QByteArray(b"toolName"),
+            self.CategoryRole: QtCore.QByteArray(b"category"),
+            self.DefaultTierRole: QtCore.QByteArray(b"defaultTier"),
+            self.OverrideTierRole: QtCore.QByteArray(b"overrideTier"),
+            self.EffectiveTierRole: QtCore.QByteArray(b"effectiveTier"),
+            self.DescriptionRole: QtCore.QByteArray(b"description"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.ToolNameRole: item.tool_name,
+            self.CategoryRole: item.category,
+            self.DefaultTierRole: item.default_tier,
+            self.OverrideTierRole: item.override_tier,
+            self.EffectiveTierRole: item.effective_tier,
+            self.DescriptionRole: item.description,
+        }.get(role)
+
+    def set_items(self, items: list[ToolRiskListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[ToolRiskListItem]:
+        return list(self._items)
+
+
+class MemoryHistoryListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for profile_history revision entries."""
+
+    HistoryIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    FactIdRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    CategoryRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    KeyRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    OldValueRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    NewValueRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    OldSourceRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    NewSourceRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    ChangedAtRole = QtCore.Qt.ItemDataRole.UserRole + 9
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[MemoryHistoryListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.HistoryIdRole: QtCore.QByteArray(b"historyId"),
+            self.FactIdRole: QtCore.QByteArray(b"factId"),
+            self.CategoryRole: QtCore.QByteArray(b"category"),
+            self.KeyRole: QtCore.QByteArray(b"factKey"),
+            self.OldValueRole: QtCore.QByteArray(b"oldValue"),
+            self.NewValueRole: QtCore.QByteArray(b"newValue"),
+            self.OldSourceRole: QtCore.QByteArray(b"oldSource"),
+            self.NewSourceRole: QtCore.QByteArray(b"newSource"),
+            self.ChangedAtRole: QtCore.QByteArray(b"changedAtUtc"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.HistoryIdRole: item.history_id,
+            self.FactIdRole: item.fact_id,
+            self.CategoryRole: item.category,
+            self.KeyRole: item.key,
+            self.OldValueRole: item.old_value,
+            self.NewValueRole: item.new_value,
+            self.OldSourceRole: item.old_source,
+            self.NewSourceRole: item.new_source,
+            self.ChangedAtRole: item.changed_at_utc,
+        }.get(role)
+
+    def set_items(self, items: list[MemoryHistoryListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[MemoryHistoryListItem]:
+        return list(self._items)
+
+
+class GalleryPresetListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for curated App Connector Gallery presets."""
+
+    PresetIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    NameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    KindRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    CategoryRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    DescriptionRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    DocsHintRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    EnabledRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    ConfiguredRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    MissingSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    SecretFieldsJsonRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    SupportsOAuthRole = QtCore.Qt.ItemDataRole.UserRole + 11
+    OAuthConnectedRole = QtCore.Qt.ItemDataRole.UserRole + 12
+    ToolsSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 13
+    ToolCountRole = QtCore.Qt.ItemDataRole.UserRole + 14
+    McpServerIdRole = QtCore.Qt.ItemDataRole.UserRole + 15
+    McpInstalledRole = QtCore.Qt.ItemDataRole.UserRole + 16
+    McpStatusRole = QtCore.Qt.ItemDataRole.UserRole + 17
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 18
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[GalleryPresetListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.PresetIdRole: QtCore.QByteArray(b"presetId"),
+            self.NameRole: QtCore.QByteArray(b"name"),
+            self.KindRole: QtCore.QByteArray(b"kind"),
+            self.CategoryRole: QtCore.QByteArray(b"category"),
+            self.DescriptionRole: QtCore.QByteArray(b"description"),
+            self.DocsHintRole: QtCore.QByteArray(b"docsHint"),
+            self.EnabledRole: QtCore.QByteArray(b"enabled"),
+            self.ConfiguredRole: QtCore.QByteArray(b"configured"),
+            self.MissingSummaryRole: QtCore.QByteArray(b"missingSummary"),
+            self.SecretFieldsJsonRole: QtCore.QByteArray(b"secretFieldsJson"),
+            self.SupportsOAuthRole: QtCore.QByteArray(b"supportsOAuth"),
+            self.OAuthConnectedRole: QtCore.QByteArray(b"oauthConnected"),
+            self.ToolsSummaryRole: QtCore.QByteArray(b"toolsSummary"),
+            self.ToolCountRole: QtCore.QByteArray(b"toolCount"),
+            self.McpServerIdRole: QtCore.QByteArray(b"mcpServerId"),
+            self.McpInstalledRole: QtCore.QByteArray(b"mcpInstalled"),
+            self.McpStatusRole: QtCore.QByteArray(b"mcpStatus"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.PresetIdRole: item.preset_id,
+            self.NameRole: item.name,
+            self.KindRole: item.kind,
+            self.CategoryRole: item.category,
+            self.DescriptionRole: item.description,
+            self.DocsHintRole: item.docs_hint,
+            self.EnabledRole: item.enabled,
+            self.ConfiguredRole: item.configured,
+            self.MissingSummaryRole: item.missing_summary,
+            self.SecretFieldsJsonRole: item.secret_fields_json,
+            self.SupportsOAuthRole: item.supports_oauth,
+            self.OAuthConnectedRole: item.oauth_connected,
+            self.ToolsSummaryRole: item.tools_summary,
+            self.ToolCountRole: item.tool_count,
+            self.McpServerIdRole: item.mcp_server_id,
+            self.McpInstalledRole: item.mcp_installed,
+            self.McpStatusRole: item.mcp_status,
+            self.ErrorMessageRole: item.error_message,
+        }.get(role)
+
+    def set_items(self, items: list[GalleryPresetListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[GalleryPresetListItem]:
+        return list(self._items)
+
+
+class CustomConnectorListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for declarative Custom REST/Webhook connectors."""
+
+    ConnectorIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    NameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    DescriptionRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    BaseUrlRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    EnabledRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    AllowLocalRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    RiskTierRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    SecretKeysSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    MissingSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    ActionsCountRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    ToolsSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 11
+    ToolCountRole = QtCore.Qt.ItemDataRole.UserRole + 12
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 13
+    ConfigJsonRole = QtCore.Qt.ItemDataRole.UserRole + 14
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[CustomConnectorListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.ConnectorIdRole: QtCore.QByteArray(b"connectorId"),
+            self.NameRole: QtCore.QByteArray(b"name"),
+            self.DescriptionRole: QtCore.QByteArray(b"description"),
+            self.BaseUrlRole: QtCore.QByteArray(b"baseUrl"),
+            self.EnabledRole: QtCore.QByteArray(b"enabled"),
+            self.AllowLocalRole: QtCore.QByteArray(b"allowLocal"),
+            self.RiskTierRole: QtCore.QByteArray(b"riskTier"),
+            self.SecretKeysSummaryRole: QtCore.QByteArray(b"secretKeysSummary"),
+            self.MissingSummaryRole: QtCore.QByteArray(b"missingSummary"),
+            self.ActionsCountRole: QtCore.QByteArray(b"actionsCount"),
+            self.ToolsSummaryRole: QtCore.QByteArray(b"toolsSummary"),
+            self.ToolCountRole: QtCore.QByteArray(b"toolCount"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+            self.ConfigJsonRole: QtCore.QByteArray(b"configJson"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.ConnectorIdRole: item.connector_id,
+            self.NameRole: item.name,
+            self.DescriptionRole: item.description,
+            self.BaseUrlRole: item.base_url,
+            self.EnabledRole: item.enabled,
+            self.AllowLocalRole: item.allow_local,
+            self.RiskTierRole: item.risk_tier,
+            self.SecretKeysSummaryRole: item.secret_keys_summary,
+            self.MissingSummaryRole: item.missing_summary,
+            self.ActionsCountRole: item.actions_count,
+            self.ToolsSummaryRole: item.tools_summary,
+            self.ToolCountRole: item.tool_count,
+            self.ErrorMessageRole: item.error_message,
+            self.ConfigJsonRole: item.config_json,
+        }.get(role)
+
+    def set_items(self, items: list[CustomConnectorListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[CustomConnectorListItem]:
+        return list(self._items)
+
+
+class WorkflowListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for configured scheduled routines & event workflows."""
+
+    WorkflowIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    NameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    DescriptionRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    EnabledRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    AllowUnattendedRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    CooldownRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    QuietBypassRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    TriggerTypeRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    TriggerSummaryRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    StepsCountRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    NextRunLocalRole = QtCore.Qt.ItemDataRole.UserRole + 11
+    LastRunUtcRole = QtCore.Qt.ItemDataRole.UserRole + 12
+    LastStatusRole = QtCore.Qt.ItemDataRole.UserRole + 13
+    ConfigJsonRole = QtCore.Qt.ItemDataRole.UserRole + 14
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[WorkflowListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.WorkflowIdRole: QtCore.QByteArray(b"workflowId"),
+            self.NameRole: QtCore.QByteArray(b"name"),
+            self.DescriptionRole: QtCore.QByteArray(b"description"),
+            self.EnabledRole: QtCore.QByteArray(b"enabled"),
+            self.AllowUnattendedRole: QtCore.QByteArray(b"allowUnattendedTier2"),
+            self.CooldownRole: QtCore.QByteArray(b"cooldownSeconds"),
+            self.QuietBypassRole: QtCore.QByteArray(b"quietHoursBypass"),
+            self.TriggerTypeRole: QtCore.QByteArray(b"triggerType"),
+            self.TriggerSummaryRole: QtCore.QByteArray(b"triggerSummary"),
+            self.StepsCountRole: QtCore.QByteArray(b"stepsCount"),
+            self.NextRunLocalRole: QtCore.QByteArray(b"nextRunLocal"),
+            self.LastRunUtcRole: QtCore.QByteArray(b"lastRunUtc"),
+            self.LastStatusRole: QtCore.QByteArray(b"lastStatus"),
+            self.ConfigJsonRole: QtCore.QByteArray(b"configJson"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.WorkflowIdRole: item.workflow_id,
+            self.NameRole: item.name,
+            self.DescriptionRole: item.description,
+            self.EnabledRole: item.enabled,
+            self.AllowUnattendedRole: item.allow_unattended_tier2,
+            self.CooldownRole: item.cooldown_seconds,
+            self.QuietBypassRole: item.quiet_hours_bypass,
+            self.TriggerTypeRole: item.trigger_type,
+            self.TriggerSummaryRole: item.trigger_summary,
+            self.StepsCountRole: item.steps_count,
+            self.NextRunLocalRole: item.next_run_local,
+            self.LastRunUtcRole: item.last_run_utc,
+            self.LastStatusRole: item.last_status,
+            self.ConfigJsonRole: item.config_json,
+        }.get(role)
+
+    def set_items(self, items: list[WorkflowListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[WorkflowListItem]:
+        return list(self._items)
+
+
+class WorkflowRunListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for workflow execution logs."""
+
+    RunIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    WorkflowIdRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    WorkflowNameRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    TriggerSourceRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    StartedAtUtcRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    FinishedAtUtcRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    StatusRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    SummaryRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 9
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[WorkflowRunListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.RunIdRole: QtCore.QByteArray(b"runId"),
+            self.WorkflowIdRole: QtCore.QByteArray(b"workflowId"),
+            self.WorkflowNameRole: QtCore.QByteArray(b"workflowName"),
+            self.TriggerSourceRole: QtCore.QByteArray(b"triggerSource"),
+            self.StartedAtUtcRole: QtCore.QByteArray(b"startedAtUtc"),
+            self.FinishedAtUtcRole: QtCore.QByteArray(b"finishedAtUtc"),
+            self.StatusRole: QtCore.QByteArray(b"status"),
+            self.SummaryRole: QtCore.QByteArray(b"summary"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.RunIdRole: item.run_id,
+            self.WorkflowIdRole: item.workflow_id,
+            self.WorkflowNameRole: item.workflow_name,
+            self.TriggerSourceRole: item.trigger_source,
+            self.StartedAtUtcRole: item.started_at_utc,
+            self.FinishedAtUtcRole: item.finished_at_utc,
+            self.StatusRole: item.status,
+            self.SummaryRole: item.summary,
+            self.ErrorMessageRole: item.error_message,
+        }.get(role)
+
+    def set_items(self, items: list[WorkflowRunListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[WorkflowRunListItem]:
         return list(self._items)

@@ -102,15 +102,17 @@ Item {
             Button {
                 implicitHeight: 28
                 Layout.fillWidth: true
-                text: "Local Python Plugins"
+                Layout.minimumWidth: 0
+                text: "Plugins"
                 onClicked: jarvisBridge.setPluginsSubTab("plugins")
                 contentItem: Text {
                     text: parent.text
                     color: jarvisBridge.pluginsSubTab === "plugins" ? "#04161F" : "#C4DCEB"
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     font.bold: jarvisBridge.pluginsSubTab === "plugins"
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                 }
                 background: Rectangle {
                     radius: 7
@@ -123,21 +125,69 @@ Item {
             Button {
                 implicitHeight: 28
                 Layout.fillWidth: true
-                text: "MCP Servers"
+                Layout.minimumWidth: 0
+                text: "MCP"
                 onClicked: jarvisBridge.setPluginsSubTab("mcp")
                 contentItem: Text {
                     text: parent.text
                     color: jarvisBridge.pluginsSubTab === "mcp" ? "#04161F" : "#C4DCEB"
-                    font.pixelSize: 11
+                    font.pixelSize: 10
                     font.bold: jarvisBridge.pluginsSubTab === "mcp"
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
                 }
                 background: Rectangle {
                     radius: 7
                     color: jarvisBridge.pluginsSubTab === "mcp" ? "#00E5FF" : "#121E2E"
                     border.width: 1
                     border.color: jarvisBridge.pluginsSubTab === "mcp" ? "#00E5FF" : "#273E56"
+                }
+            }
+
+            Button {
+                implicitHeight: 28
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "Gallery"
+                onClicked: jarvisBridge.setPluginsSubTab("gallery")
+                contentItem: Text {
+                    text: parent.text
+                    color: jarvisBridge.pluginsSubTab === "gallery" ? "#04161F" : "#C4DCEB"
+                    font.pixelSize: 10
+                    font.bold: jarvisBridge.pluginsSubTab === "gallery"
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+                background: Rectangle {
+                    radius: 7
+                    color: jarvisBridge.pluginsSubTab === "gallery" ? "#00E5FF" : "#121E2E"
+                    border.width: 1
+                    border.color: jarvisBridge.pluginsSubTab === "gallery" ? "#00E5FF" : "#273E56"
+                }
+            }
+
+            Button {
+                implicitHeight: 28
+                Layout.fillWidth: true
+                Layout.minimumWidth: 0
+                text: "REST APIs"
+                onClicked: jarvisBridge.setPluginsSubTab("rest")
+                contentItem: Text {
+                    text: parent.text
+                    color: jarvisBridge.pluginsSubTab === "rest" ? "#04161F" : "#C4DCEB"
+                    font.pixelSize: 10
+                    font.bold: jarvisBridge.pluginsSubTab === "rest"
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                }
+                background: Rectangle {
+                    radius: 7
+                    color: jarvisBridge.pluginsSubTab === "rest" ? "#00E5FF" : "#121E2E"
+                    border.width: 1
+                    border.color: jarvisBridge.pluginsSubTab === "rest" ? "#00E5FF" : "#273E56"
                 }
             }
         }
@@ -1127,6 +1177,20 @@ Item {
                     }
                 }
             }
+        }
+
+        // ---- Sub-view 3: Curated App Connector Gallery ----
+        ConnectorGalleryView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: jarvisBridge.pluginsSubTab === "gallery"
+        }
+
+        // ---- Sub-view 4: Declarative Custom REST / Webhook Builder ----
+        RestBuilderView {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: jarvisBridge.pluginsSubTab === "rest"
         }
     }
 }

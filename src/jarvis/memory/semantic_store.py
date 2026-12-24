@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -112,6 +113,19 @@ class SemanticMemoryStore:
     def __init__(self, db: MemoryDatabase, embedder: TextEmbedder | None = None) -> None:
         self._db = db
         self._embedder = embedder
+        self._cache_lock = threading.Lock()
+        self._vec_cache: dict[
+            int,
+            tuple[
+                list[tuple[Literal["profile", "episode"], int, str, str, dict[str, Any]]],
+                np.ndarray,
+            ],
+        ] = {}
+
+    def invalidate_vector_cache(self) -> None:
+        """Clear cached in-memory NumPy cosine matrices after memory writes/deletes."""
+        with self._cache_lock:
+            self._vec_cache.clear()
 
     def add_turn(
         self,
@@ -193,6 +207,7 @@ class SemanticMemoryStore:
                 (ep_id, clean_summary, topics_text),
             )
 
+        self.invalidate_vector_cache()
         return EpisodeRecord(
             id=ep_id,
             session_id=session_id,
@@ -237,7 +252,10 @@ class SemanticMemoryStore:
         with self._db.connect() as conn:
             conn.execute("DELETE FROM episodes_fts WHERE episode_id = ?", (episode_id,))
             cur = conn.execute("DELETE FROM episodes WHERE id = ?", (episode_id,))
-            return cur.rowcount > 0
+            deleted = cur.rowcount > 0
+        if deleted:
+            self.invalidate_vector_cache()
+        return deleted
 
     def delete_turn(self, turn_id: int) -> bool:
         """Delete a raw turn row by ID; returns True if deleted."""
@@ -356,61 +374,70 @@ class SemanticMemoryStore:
             return []
         q_dim = int(q_vec.shape[0])
 
-        records: list[tuple[Literal["profile", "episode"], int, str, str, dict[str, Any]]] = []
-        vectors: list[np.ndarray] = []
+        with self._cache_lock:
+            cached = self._vec_cache.get(q_dim)
 
-        with self._db.connect() as conn:
-            p_rows = conn.execute(
-                """
-                SELECT id, category, fact_key, fact_value, updated_at_utc,
-                       embedding, embedding_dim
-                FROM user_profile
-                WHERE embedding IS NOT NULL AND embedding_dim = ?
-                """,
-                (q_dim,),
-            ).fetchall()
-            for r in p_rows:
-                vec = unpack_embedding(r["embedding"], int(r["embedding_dim"]))
-                if vec is None:
-                    continue
-                vectors.append(vec)
-                records.append(
-                    (
-                        "profile",
-                        int(r["id"]),
-                        f"[{r['category']}] {r['fact_key']}: {r['fact_value']}",
-                        str(r["updated_at_utc"]),
-                        {"category": r["category"], "key": r["fact_key"]},
+        if cached is not None:
+            records, matrix = cached
+        else:
+            records = []
+            vectors: list[np.ndarray] = []
+
+            with self._db.connect() as conn:
+                p_rows = conn.execute(
+                    """
+                    SELECT id, category, fact_key, fact_value, updated_at_utc,
+                           embedding, embedding_dim
+                    FROM user_profile
+                    WHERE embedding IS NOT NULL AND embedding_dim = ?
+                    """,
+                    (q_dim,),
+                ).fetchall()
+                for r in p_rows:
+                    vec = unpack_embedding(r["embedding"], int(r["embedding_dim"]))
+                    if vec is None:
+                        continue
+                    vectors.append(vec)
+                    records.append(
+                        (
+                            "profile",
+                            int(r["id"]),
+                            f"[{r['category']}] {r['fact_key']}: {r['fact_value']}",
+                            str(r["updated_at_utc"]),
+                            {"category": r["category"], "key": r["fact_key"]},
+                        )
                     )
-                )
 
-            e_rows = conn.execute(
-                """
-                SELECT id, summary, topics_json, created_at_utc, embedding, embedding_dim
-                FROM episodes
-                WHERE embedding IS NOT NULL AND embedding_dim = ?
-                """,
-                (q_dim,),
-            ).fetchall()
-            for r in e_rows:
-                vec = unpack_embedding(r["embedding"], int(r["embedding_dim"]))
-                if vec is None:
-                    continue
-                vectors.append(vec)
-                records.append(
-                    (
-                        "episode",
-                        int(r["id"]),
-                        str(r["summary"]),
-                        str(r["created_at_utc"]),
-                        {"topics": json.loads(str(r["topics_json"] or "[]"))},
+                e_rows = conn.execute(
+                    """
+                    SELECT id, summary, topics_json, created_at_utc, embedding, embedding_dim
+                    FROM episodes
+                    WHERE embedding IS NOT NULL AND embedding_dim = ?
+                    """,
+                    (q_dim,),
+                ).fetchall()
+                for r in e_rows:
+                    vec = unpack_embedding(r["embedding"], int(r["embedding_dim"]))
+                    if vec is None:
+                        continue
+                    vectors.append(vec)
+                    records.append(
+                        (
+                            "episode",
+                            int(r["id"]),
+                            str(r["summary"]),
+                            str(r["created_at_utc"]),
+                            {"topics": json.loads(str(r["topics_json"] or "[]"))},
+                        )
                     )
-                )
 
-        if not vectors:
-            return []
+            if not vectors:
+                return []
 
-        matrix = np.vstack(vectors)
+            matrix = np.vstack(vectors)
+            with self._cache_lock:
+                self._vec_cache[q_dim] = (records, matrix)
+
         sims = matrix @ q_vec
         ranked_indices = np.argsort(-sims)
         top_k = max(limit * 2, 10)

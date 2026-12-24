@@ -52,9 +52,15 @@ def create_qml_engine(
     ctx.setContextProperty("jarvisBridge", bridge)
     ctx.setContextProperty("transcriptModel", bridge.transcript_model)
     ctx.setContextProperty("memoryModel", bridge.memory_model)
+    ctx.setContextProperty("memoryHistoryModel", bridge.memory_history_model)
     ctx.setContextProperty("auditModel", bridge.audit_model)
     ctx.setContextProperty("pluginModel", bridge.plugin_model)
     ctx.setContextProperty("mcpModel", bridge.mcp_model)
+    ctx.setContextProperty("galleryModel", bridge.gallery_model)
+    ctx.setContextProperty("restConnectorModel", bridge.rest_connector_model)
+    ctx.setContextProperty("workflowModel", bridge.workflow_model)
+    ctx.setContextProperty("workflowRunModel", bridge.workflow_run_model)
+    ctx.setContextProperty("toolRiskModel", bridge.tool_risk_model)
 
     for qml_name in ("FloatingOrb.qml", "MainHUD.qml"):
         qml_path = root_dir / qml_name
@@ -250,10 +256,14 @@ class JarvisGuiApp:
 
         if self._worker_thread is not None and self._worker_thread.is_alive():
             join_timeout = max(
-                8.0, float(self._settings.memory.consolidation_timeout_seconds) + 5.0
+                12.0, float(self._settings.memory.consolidation_timeout_seconds) + 15.0
             )
             self._worker_thread.join(timeout=join_timeout)
             self._worker_thread = None
+
+        if self._bridge is not None:
+            with contextlib.suppress(Exception):
+                self._bridge.detach()
 
         if self._qt_app is not None:
             self._qt_app.quit()

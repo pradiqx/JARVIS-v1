@@ -25,8 +25,18 @@ _DANGEROUS_SHELL_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
         re.compile(r"(?:^|[\s;|&])-(?:e|en|enc|enco|encod|encodedcommand)\b", re.IGNORECASE),
     ),
     (
-        "dynamic expression execution (Invoke-Expression / iex)",
-        re.compile(r"\b(?:invoke-expression|iex)\b", re.IGNORECASE),
+        "dynamic expression / scriptblock / Base64 execution",
+        re.compile(
+            r"\b(?:invoke-expression|iex)\b|\[scriptblock\]::create|frombase64string",
+            re.IGNORECASE,
+        ),
+    ),
+    (
+        "environment variable secret enumeration",
+        re.compile(
+            r"(?:\b(?:get-childitem|gci|dir|ls)\s+env:|\$env:(?:gemini_api_key|[^\s]*(?:api_key|secret|token|password)))",
+            re.IGNORECASE,
+        ),
     ),
     (
         "remote download piped into execution",
@@ -51,13 +61,20 @@ _DANGEROUS_SHELL_REGEXES: tuple[tuple[str, re.Pattern[str]], ...] = (
     (
         "access to protected secrets or JARVIS security config/database",
         re.compile(
-            r"(?:^|[\s\"'/\\])(?:\.env(?:\.[a-z0-9_-]+)?|\.ssh|\.gnupg|"
+            r"(?:^|[\s\"'/\\])(?:\.env(?:\.[a-z0-9_-]+)?|secrets\.dpapi|\.ssh|\.gnupg|"
             r"security_policy\.yaml|mcp_servers\.json|jarvis_memory\.db(?:-(?:wal|shm))?)"
             r"(?=$|[\s\"'/\\])",
             re.IGNORECASE,
         ),
     ),
 )
+
+
+def normalize_powershell_for_scan(command: str) -> str:
+    """Strip backtick escapes and simple quote-concatenation used to obfuscate cmdlets."""
+    no_ticks = command.replace("`", "")
+    collapsed_concat = re.sub(r"""(['"])\s*\+\s*\1""", "", no_ticks)
+    return re.sub(r"\s+", " ", collapsed_concat).strip()
 
 
 @dataclass(frozen=True)
@@ -194,9 +211,11 @@ class RunPowerShellTool(BaseTool):
             return "PowerShell command cannot be empty."
         if "\x00" in cmd:
             return "PowerShell command contains invalid NUL bytes."
-        for label, pattern in _DANGEROUS_SHELL_REGEXES:
-            if pattern.search(cmd):
-                return f"PowerShell command blocked by security rule ({label})."
+        normalized = normalize_powershell_for_scan(cmd)
+        for candidate in (cmd, normalized):
+            for label, pattern in _DANGEROUS_SHELL_REGEXES:
+                if pattern.search(candidate):
+                    return f"PowerShell command blocked by security rule ({label})."
         return None
 
     def summarize_call(self, args: RunPowerShellArgs) -> str:

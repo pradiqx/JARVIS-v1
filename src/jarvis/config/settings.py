@@ -132,7 +132,7 @@ class ToolsConfig(BaseModel):
 
 
 class SecurityPolicyConfig(BaseModel):
-    """3-tier security guardrails and path/command boundaries."""
+    """3-tier security guardrails, per-tool ranking overrides, and boundaries."""
 
     version: int = 1
     default_external_mcp_tier: Literal["safe", "confirm", "restricted"] = "confirm"
@@ -141,6 +141,9 @@ class SecurityPolicyConfig(BaseModel):
     allowed_roots: list[str] = Field(default_factory=list)
     blocked_paths: list[str] = Field(default_factory=list)
     blocked_shell_patterns: list[str] = Field(default_factory=list)
+    tool_tier_overrides: dict[str, Literal["safe", "confirm", "restricted", "disabled"]] = Field(
+        default_factory=dict
+    )
 
 
 class VisionConfig(BaseModel):
@@ -214,6 +217,16 @@ _DEFAULT_OFFLINE_TOOLS: list[str] = [
     "clipboard",
     "run_powershell",
     "get_ui_info",
+    "inspect_ui_controls",
+    "control_ui_element",
+    "explorer_context",
+    "media_control",
+    "office_bridge",
+    "browser_tabs",
+    "browser_navigate",
+    "browser_inspect_dom",
+    "browser_act",
+    "manage_workflows",
     "recall_memory",
     "remember_fact",
     "forget_memory",
@@ -237,6 +250,42 @@ class OfflineConfig(BaseModel):
     max_history_turns: int = Field(default=12, ge=2, le=40)
     max_tool_rounds: int = Field(default=4, ge=1, le=8)
     local_tool_allowlist: list[str] = Field(default_factory=lambda: list(_DEFAULT_OFFLINE_TOOLS))
+
+
+class BrowserConfig(BaseModel):
+    """Native Chrome/Edge CDP automation settings with isolated browser profile."""
+
+    enabled: bool = True
+    preferred_browser: Literal["auto", "chrome", "edge"] = "auto"
+    cdp_port: int = Field(default=9222, ge=1024, le=65535)
+    headless: bool = False
+    allow_local_urls: bool = False
+    profile_dir: str = "data/browser_profile"
+    navigation_timeout_seconds: float = Field(default=20.0, ge=3.0, le=60.0)
+    max_dom_nodes: int = Field(default=50, ge=10, le=200)
+
+
+class ConnectorsConfig(BaseModel):
+    """App Connector Gallery, OAuth, and declarative Custom REST/Webhook settings."""
+
+    config_filename: str = "connectors.json"
+    state_filename: str = "connectors_state.json"
+    request_timeout_seconds: float = Field(default=20.0, ge=2.0, le=60.0)
+    auto_load_on_startup: bool = True
+
+
+class WorkflowsConfig(BaseModel):
+    """Scheduled routines, local event triggers, quiet hours, and AI briefing settings."""
+
+    config_filename: str = "workflows.json"
+    poll_interval_seconds: float = Field(default=1.0, ge=0.25, le=30.0)
+    monitor_poll_seconds: float = Field(default=2.0, ge=0.5, le=60.0)
+    default_cooldown_seconds: int = Field(default=60, ge=0, le=86400)
+    quiet_hours_start: str = "23:00"
+    quiet_hours_end: str = "07:00"
+    ai_provider: Literal["auto", "ollama", "gemini"] = "auto"
+    auto_start_scheduler: bool = True
+    max_runs_history: int = Field(default=200, ge=20, le=2000)
 
 
 class JarvisSettings(BaseSettings):
@@ -279,6 +328,9 @@ class JarvisSettings(BaseSettings):
     plugins: PluginsConfig = Field(default_factory=PluginsConfig)
     mcp: MCPConfig = Field(default_factory=MCPConfig)
     offline: OfflineConfig = Field(default_factory=OfflineConfig)
+    browser: BrowserConfig = Field(default_factory=BrowserConfig)
+    connectors: ConnectorsConfig = Field(default_factory=ConnectorsConfig)
+    workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
 
     @property
@@ -320,6 +372,31 @@ class JarvisSettings(BaseSettings):
     def mcp_config_path(self) -> Path:
         """Resolved JSON path storing dynamic MCP server definitions."""
         return self.data_path / self.mcp.config_filename
+
+    @property
+    def secrets_dpapi_path(self) -> Path:
+        """Resolved path storing Windows DPAPI-encrypted user secrets."""
+        return self.data_path / "secrets.dpapi"
+
+    @property
+    def browser_profile_path(self) -> Path:
+        """Resolved isolated Chromium user-data directory anchored under jarvis_home."""
+        return self._resolve_under_home(self.browser.profile_dir)
+
+    @property
+    def connectors_config_path(self) -> Path:
+        """Resolved JSON path storing custom declarative REST/Webhook connectors."""
+        return self.data_path / self.connectors.config_filename
+
+    @property
+    def connectors_state_path(self) -> Path:
+        """Resolved JSON path storing enabled Gallery connector presets."""
+        return self.data_path / self.connectors.state_filename
+
+    @property
+    def workflows_config_path(self) -> Path:
+        """Resolved JSON path storing scheduled routines and proactive event workflows."""
+        return self.data_path / self.workflows.config_filename
 
     @property
     def has_gemini_api_key(self) -> bool:
@@ -384,12 +461,24 @@ def user_settings_path(settings: JarvisSettings) -> Path:
 
 
 def save_user_settings(settings: JarvisSettings, path: Path | None = None) -> Path:
-    """Atomically persist non-secret runtime sections into data/user_settings.yaml."""
+    """Atomically persist non-secret runtime sections & tool tier overrides."""
     target = path or user_settings_path(settings)
     target.parent.mkdir(parents=True, exist_ok=True)
-    payload = {
+    payload: dict[str, Any] = {
         section: getattr(settings, section).model_dump(mode="json")
-        for section in ("audio", "brain", "memory", "gui", "vision")
+        for section in (
+            "audio",
+            "brain",
+            "memory",
+            "gui",
+            "vision",
+            "browser",
+            "connectors",
+            "workflows",
+        )
+    }
+    payload["security"] = {
+        "tool_tier_overrides": dict(sorted(settings.security.tool_tier_overrides.items())),
     }
     tmp_path = target.with_name(f".{target.name}.tmp")
     tmp_path.write_text(
@@ -418,13 +507,23 @@ def _expand_policy_placeholders(policy_data: dict[str, Any], jarvis_home: Path) 
     return expanded
 
 
-def describe_gemini_key_source(env_file: Path | None = None) -> tuple[str, bool]:
+def describe_gemini_key_source(
+    env_file: Path | None = None,
+    dpapi_path: Path | None = None,
+) -> tuple[str, bool]:
     """Return (source_label, has_conflict) for GEMINI_API_KEY without exposing secrets."""
     resolved_env = env_file if env_file is not None else (PROJECT_ROOT / ".env")
     dotenv_val = ""
     if resolved_env.exists():
         raw = dotenv_values(resolved_env).get("GEMINI_API_KEY")
         dotenv_val = (raw or "").strip()
+
+    dpapi_val = ""
+    if dpapi_path is not None and dpapi_path.exists():
+        from jarvis.security.dpapi_secrets import DPAPISecretStore
+
+        dpapi_val = (DPAPISecretStore(dpapi_path).get_secret("GEMINI_API_KEY") or "").strip()
+
     os_val = (os.environ.get("GEMINI_API_KEY") or "").strip()
 
     if dotenv_val and os_val:
@@ -433,6 +532,9 @@ def describe_gemini_key_source(env_file: Path | None = None) -> tuple[str, bool]
         return "dotenv", True
     if dotenv_val:
         return "dotenv", False
+    if dpapi_val:
+        has_conflict = bool(os_val and dpapi_val != os_val)
+        return "dpapi", has_conflict
     if os_val:
         return "os_env", False
     return "missing", False
@@ -445,7 +547,7 @@ def load_settings(
     ensure_dirs: bool = True,
     anchor_caches: bool = True,
 ) -> JarvisSettings:
-    """Load JARVIS settings from YAML files and environment overrides."""
+    """Load JARVIS settings from YAML files, DPAPI secrets, and environment overrides."""
     base_dir = PROJECT_ROOT
     cfg_file = config_path or (base_dir / "config" / "default_config.yaml")
     sec_file = security_path or (base_dir / "config" / "security_policy.yaml")
@@ -454,26 +556,54 @@ def load_settings(
     # Instantiate once with minimal kwargs so env/JARVIS_HOME resolves first.
     env_bootstrap = JarvisSettings(_env_file=resolved_env if resolved_env.exists() else None)
     yaml_data = _read_yaml_dict(cfg_file)
+    user_sec_overrides: dict[str, Any] = {}
+    app_section = yaml_data.get("app") if isinstance(yaml_data.get("app"), dict) else {}
+    data_rel = str(app_section.get("data_dir") or "data")
+    data_candidate = Path(data_rel)
+    resolved_data = (
+        data_candidate
+        if data_candidate.is_absolute()
+        else (env_bootstrap.jarvis_home / data_candidate)
+    )
     if config_path is None:
-        app_section = yaml_data.get("app") if isinstance(yaml_data.get("app"), dict) else {}
-        data_rel = str(app_section.get("data_dir") or "data")
-        data_candidate = Path(data_rel)
-        resolved_data = (
-            data_candidate
-            if data_candidate.is_absolute()
-            else (env_bootstrap.jarvis_home / data_candidate)
-        )
         user_cfg = _read_yaml_dict(resolved_data / "user_settings.yaml")
         if user_cfg:
-            yaml_data = _deep_merge(yaml_data, user_cfg)
+            if isinstance(user_cfg.get("security"), dict):
+                raw_sec = user_cfg["security"]
+                if isinstance(raw_sec.get("tool_tier_overrides"), dict):
+                    user_sec_overrides = {
+                        "tool_tier_overrides": {
+                            str(k): str(v)
+                            for k, v in raw_sec["tool_tier_overrides"].items()
+                            if str(k).strip()
+                            and str(v) in {"safe", "confirm", "restricted", "disabled"}
+                        }
+                    }
+            yaml_data = _deep_merge(
+                yaml_data, {k: v for k, v in user_cfg.items() if k != "security"}
+            )
     sec_data = _expand_policy_placeholders(
         _read_yaml_dict(sec_file),
         jarvis_home=env_bootstrap.jarvis_home,
     )
+    if user_sec_overrides:
+        sec_data = _deep_merge(sec_data, user_sec_overrides)
 
     merged: dict[str, Any] = {**yaml_data}
     if sec_data:
         merged["security"] = sec_data
+
+    # Inject Windows DPAPI key cleanly when .env did not define GEMINI_API_KEY
+    dotenv_key = ""
+    if resolved_env.exists():
+        dotenv_key = str(dotenv_values(resolved_env).get("GEMINI_API_KEY") or "").strip()
+    dpapi_file = resolved_data / "secrets.dpapi"
+    if not dotenv_key and dpapi_file.exists():
+        from jarvis.security.dpapi_secrets import DPAPISecretStore
+
+        dpapi_key = DPAPISecretStore(dpapi_file).get_secret("GEMINI_API_KEY")
+        if dpapi_key:
+            merged["gemini_api_key"] = dpapi_key
 
     settings = JarvisSettings(
         _env_file=resolved_env if resolved_env.exists() else None,

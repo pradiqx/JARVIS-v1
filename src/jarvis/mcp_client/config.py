@@ -169,9 +169,21 @@ class MCPConfigStore:
         tmp_path.replace(self._path)
 
 
-def load_env_lookup(env_file: Path | None = None) -> dict[str, str]:
-    """Build secret lookup table where project .env overrides stale OS env variables."""
+def load_env_lookup(
+    env_file: Path | None = None,
+    *,
+    dpapi_path: Path | None = None,
+) -> dict[str, str]:
+    """Build secret lookup table: .env > DPAPI store > OS env variables."""
     lookup: dict[str, str] = dict(os.environ)
+    if dpapi_path is not None and dpapi_path.exists():
+        from jarvis.security.dpapi_secrets import DPAPISecretStore
+
+        dpapi_store = DPAPISecretStore(dpapi_path)
+        for key in dpapi_store.list_keys():
+            secret_val = dpapi_store.get_secret(key)
+            if secret_val:
+                lookup[key] = secret_val
     if env_file is not None and env_file.exists():
         for key, val in dotenv_values(env_file).items():
             if val is not None:
@@ -186,7 +198,7 @@ def expand_env_placeholders(raw: str, env_lookup: Mapping[str, str]) -> str:
         var_name = match.group(1)
         val = env_lookup.get(var_name)
         if val is None or not val.strip():
-            raise ValueError(f"Missing environment variable '{var_name}' referenced in MCP config.")
+            raise ValueError(f"Missing secret/env variable '{var_name}' referenced in config.")
         return val
 
     return _ENV_PLACEHOLDER_RE.sub(_replace, raw)
@@ -196,12 +208,13 @@ def build_safe_stdio_env(
     extra_env: Mapping[str, str],
     *,
     env_file: Path | None = None,
+    dpapi_path: Path | None = None,
 ) -> dict[str, str]:
     """Build sanitized stdio subprocess env (strips JARVIS secrets; expands ${VAR})."""
     child_env = build_sanitized_env()
     if not extra_env:
         return child_env
-    lookup = load_env_lookup(env_file)
+    lookup = load_env_lookup(env_file, dpapi_path=dpapi_path)
     for key, raw_val in extra_env.items():
         clean_key = str(key).strip()
         if not clean_key:
@@ -214,11 +227,12 @@ def expand_http_headers(
     headers: Mapping[str, str],
     *,
     env_file: Path | None = None,
+    dpapi_path: Path | None = None,
 ) -> dict[str, str]:
-    """Resolve ${VAR} placeholders inside streamable-http request headers."""
+    """Resolve ${VAR} placeholders inside HTTP request headers."""
     if not headers:
         return {}
-    lookup = load_env_lookup(env_file)
+    lookup = load_env_lookup(env_file, dpapi_path=dpapi_path)
     resolved: dict[str, str] = {}
     for key, raw_val in headers.items():
         clean_key = str(key).strip()

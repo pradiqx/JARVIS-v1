@@ -102,19 +102,20 @@ def _default_session_factory(
     @asynccontextmanager
     async def _ctx() -> AsyncIterator[MCPSessionProtocol]:
         env_file = settings.env_file_path
+        dpapi_path = settings.secrets_dpapi_path
         async with AsyncExitStack() as stack:
             if cfg.transport == "stdio":
                 assert cfg.command is not None
                 params = StdioServerParameters(
                     command=cfg.command,
                     args=list(cfg.args),
-                    env=build_safe_stdio_env(cfg.env, env_file=env_file),
+                    env=build_safe_stdio_env(cfg.env, env_file=env_file, dpapi_path=dpapi_path),
                     cwd=cfg.cwd,
                 )
                 read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
             else:
                 assert cfg.url is not None
-                headers = expand_http_headers(cfg.headers, env_file=env_file)
+                headers = expand_http_headers(cfg.headers, env_file=env_file, dpapi_path=dpapi_path)
                 http_client = create_mcp_http_client(headers=headers or None)
                 await stack.enter_async_context(http_client)
                 read_stream, write_stream = await stack.enter_async_context(

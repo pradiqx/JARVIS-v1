@@ -8,6 +8,7 @@ from jarvis.core.events import (
     BaseEvent,
     ConfirmationRequiredEvent,
     ConfirmationResponseEvent,
+    ConnectorsUpdatedEvent,
     InterruptPlaybackEvent,
     MCPUpdatedEvent,
     MemoryUpdatedEvent,
@@ -23,6 +24,8 @@ from jarvis.core.events import (
     ToolResultEvent,
     TranscriptEvent,
     WakeWordDetectedEvent,
+    WorkflowTriggeredEvent,
+    WorkflowUpdatedEvent,
 )
 from jarvis.core.state_machine import AssistantStateMachine, InvalidStateTransitionError
 
@@ -34,6 +37,7 @@ __all__ = [
     "BaseEvent",
     "ConfirmationRequiredEvent",
     "ConfirmationResponseEvent",
+    "ConnectorsUpdatedEvent",
     "EventBus",
     "InterruptPlaybackEvent",
     "InvalidStateTransitionError",
@@ -52,4 +56,6 @@ __all__ = [
     "ToolResultEvent",
     "TranscriptEvent",
     "WakeWordDetectedEvent",
+    "WorkflowTriggeredEvent",
+    "WorkflowUpdatedEvent",
 ]

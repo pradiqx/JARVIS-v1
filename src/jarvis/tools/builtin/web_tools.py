@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import ipaddress
 import socket
 from collections.abc import Awaitable, Callable
@@ -15,7 +16,12 @@ from pydantic import BaseModel, Field
 
 from jarvis.config.settings import ToolsConfig
 from jarvis.security.tiers import RiskTier
-from jarvis.tools.base import BaseTool, ToolResult
+from jarvis.tools.base import (
+    BaseTool,
+    ToolResult,
+    frame_untrusted_external_text,
+    sanitize_untrusted_text,
+)
 
 _OPEN_METEO_GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 _OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
@@ -109,6 +115,49 @@ def validate_public_http_url_syntax(raw_url: str) -> str | None:
 
     if is_ip_literal and not _is_public_ip_address(host):
         return f"Access to private or non-public IP '{host}' is blocked."
+    return None
+
+
+def sanitize_bounded_text(text: str, *, max_len: int = 4000) -> str:
+    """Slice text to `max_len` and escape prompt-injection delimiters."""
+    return sanitize_untrusted_text(text[:max_len])
+
+
+async def verify_http_url_safety(
+    url: str,
+    *,
+    allow_local: bool = False,
+    host_resolver: HostResolver | None = None,
+) -> str | None:
+    """Validate HTTP(S) URL syntax & DNS resolution, blocking metadata IPs always."""
+    cleaned = url.strip()
+    if not cleaned:
+        return "URL cannot be empty."
+    if any(ch.isspace() for ch in cleaned):
+        return "URL must not contain whitespace."
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return "Only http:// or https:// URLs are allowed."
+
+    host = parsed.hostname.lower().rstrip(".")
+    # Always block link-local / cloud metadata endpoints even when allow_local=True.
+    if host.startswith("169.254.") or host in {"metadata.google.internal", "100.100.100.200"}:
+        return f"Access to metadata host '{host}' is blocked."
+
+    resolver = host_resolver or _default_host_resolver
+    if not allow_local:
+        return await _verify_resolved_public_host(cleaned, resolver)
+
+    # Local dev allowed (localhost/private LAN), but still check DNS doesn't point to link-local.
+    port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
+    with contextlib.suppress(OSError):
+        for ip_str in await resolver(parsed.hostname, port):
+            try:
+                ip = ipaddress.ip_address(ip_str.split("%")[0])
+                if ip.is_link_local:
+                    return f"Access to link-local IP '{ip_str}' is blocked."
+            except ValueError:
+                continue
     return None
 
 
@@ -373,8 +422,9 @@ class FetchWebpageTool(BaseTool):
             success=True,
             data={
                 "url": current_url,
-                "title": title,
-                "content": body,
+                "title": sanitize_untrusted_text(title) if title else None,
+                "content": frame_untrusted_external_text(body, source=f"web:{current_url}"),
+                "untrusted_external_content": True,
                 "chars": len(body),
             },
         )
@@ -492,7 +542,25 @@ class WebSearchTool(BaseTool):
         except Exception as exc:
             return ToolResult(success=False, error=f"Web search failed: {exc}")
 
+        safe_results = [
+            {
+                "title": sanitize_untrusted_text(item["title"]),
+                "url": item["url"],
+                "snippet": frame_untrusted_external_text(
+                    item["snippet"], source=f"search:{item['url']}"
+                )
+                if item.get("snippet")
+                else "",
+            }
+            for item in results
+        ]
+
         return ToolResult(
             success=True,
-            data={"query": query, "count": len(results), "results": results},
+            data={
+                "query": query,
+                "count": len(safe_results),
+                "results": safe_results,
+                "untrusted_external_content": True,
+            },
         )

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-CURRENT_MEMORY_SCHEMA_VERSION = 1
+CURRENT_MEMORY_SCHEMA_VERSION = 2
 
 
 def utc_now_iso() -> str:
@@ -61,6 +61,13 @@ class MemoryDatabase:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at_utc) VALUES (?, ?)",
                     (1, utc_now_iso()),
+                )
+
+            if current_version < 2:
+                self._apply_v2(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at_utc) VALUES (?, ?)",
+                    (2, utc_now_iso()),
                 )
 
     def _apply_v1(self, conn: sqlite3.Connection) -> None:
@@ -128,5 +135,26 @@ class MemoryDatabase:
                 text,
                 tokenize='unicode61 remove_diacritics 0'
             );
+            """
+        )
+
+    def _apply_v2(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS profile_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                fact_id INTEGER NOT NULL,
+                category TEXT NOT NULL,
+                fact_key TEXT NOT NULL COLLATE NOCASE,
+                old_value TEXT NOT NULL,
+                new_value TEXT NOT NULL,
+                old_confidence REAL NOT NULL DEFAULT 1.0,
+                new_confidence REAL NOT NULL DEFAULT 1.0,
+                old_source TEXT NOT NULL DEFAULT 'explicit',
+                new_source TEXT NOT NULL DEFAULT 'explicit',
+                changed_at_utc TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_profile_history_changed
+            ON profile_history(changed_at_utc DESC, id DESC);
             """
         )
