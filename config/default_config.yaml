@@ -167,3 +167,18 @@ workflows:
   auto_start_scheduler: true
   max_runs_history: 200
 
+rag:
+  enabled: true
+  chunk_chars: 900
+  chunk_overlap_chars: 160
+  max_file_size_mb: 25
+  max_files_per_batch: 100
+  default_top_k: 5
+  auto_inject_context: false
+  auto_inject_max_chunks: 2
+
+onboarding:
+  completed: false
+  desktop_shortcut_created: false
+  autostart_enabled: false
+

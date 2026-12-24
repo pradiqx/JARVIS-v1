@@ -191,6 +191,35 @@ class WorkflowRunListItem:
     error_message: str
 
 
+@dataclass(frozen=True)
+class RagDocumentListItem:
+    """View-model item rendered inside MemoryInspector -> Docs tab."""
+
+    doc_id: int
+    filename: str
+    path: str
+    ext: str
+    chunk_count: int
+    status: str
+    error_message: str
+    indexed_at_utc: str
+
+
+@dataclass(frozen=True)
+class RagMatchListItem:
+    """Cited search result item rendered inside MemoryInspector -> Docs search."""
+
+    chunk_id: int
+    doc_id: int
+    filename: str
+    path: str
+    section_label: str
+    page_number: int
+    snippet: str
+    score: float
+    citation: str
+
+
 class TranscriptListModel(QtCore.QAbstractListModel):
     """QAbstractListModel supporting in-place streaming deltas and Tamil UTF-8 text."""
 
@@ -1212,4 +1241,147 @@ class WorkflowRunListModel(QtCore.QAbstractListModel):
         self.countChanged.emit()
 
     def items(self) -> list[WorkflowRunListItem]:
+        return list(self._items)
+
+
+class RagDocumentListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for indexed workspace RAG documents."""
+
+    DocIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    FilenameRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    PathRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    ExtRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    ChunkCountRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    StatusRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    ErrorMessageRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    IndexedAtUtcRole = QtCore.Qt.ItemDataRole.UserRole + 8
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[RagDocumentListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.DocIdRole: QtCore.QByteArray(b"docId"),
+            self.FilenameRole: QtCore.QByteArray(b"filename"),
+            self.PathRole: QtCore.QByteArray(b"path"),
+            self.ExtRole: QtCore.QByteArray(b"ext"),
+            self.ChunkCountRole: QtCore.QByteArray(b"chunkCount"),
+            self.StatusRole: QtCore.QByteArray(b"status"),
+            self.ErrorMessageRole: QtCore.QByteArray(b"errorMessage"),
+            self.IndexedAtUtcRole: QtCore.QByteArray(b"indexedAtUtc"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.DocIdRole: item.doc_id,
+            self.FilenameRole: item.filename,
+            self.PathRole: item.path,
+            self.ExtRole: item.ext,
+            self.ChunkCountRole: item.chunk_count,
+            self.StatusRole: item.status,
+            self.ErrorMessageRole: item.error_message,
+            self.IndexedAtUtcRole: item.indexed_at_utc,
+        }.get(role)
+
+    def set_items(self, items: list[RagDocumentListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[RagDocumentListItem]:
+        return list(self._items)
+
+
+class RagMatchListModel(QtCore.QAbstractListModel):
+    """Reactive Qt list model for cited RAG document search matches."""
+
+    ChunkIdRole = QtCore.Qt.ItemDataRole.UserRole + 1
+    DocIdRole = QtCore.Qt.ItemDataRole.UserRole + 2
+    FilenameRole = QtCore.Qt.ItemDataRole.UserRole + 3
+    PathRole = QtCore.Qt.ItemDataRole.UserRole + 4
+    SectionLabelRole = QtCore.Qt.ItemDataRole.UserRole + 5
+    PageNumberRole = QtCore.Qt.ItemDataRole.UserRole + 6
+    SnippetRole = QtCore.Qt.ItemDataRole.UserRole + 7
+    ScoreRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    CitationRole = QtCore.Qt.ItemDataRole.UserRole + 9
+
+    countChanged = QtCore.Signal()
+
+    def __init__(self, parent: QtCore.QObject | None = None) -> None:
+        super().__init__(parent)
+        self._items: list[RagMatchListItem] = []
+
+    @QtCore.Property(int, notify=countChanged)
+    def count(self) -> int:
+        return len(self._items)
+
+    def rowCount(
+        self, parent: QtCore.QModelIndex | QtCore.QPersistentModelIndex = _INVALID_INDEX
+    ) -> int:
+        if parent.isValid():
+            return 0
+        return len(self._items)
+
+    def roleNames(self) -> dict[int, QtCore.QByteArray]:
+        return {
+            self.ChunkIdRole: QtCore.QByteArray(b"chunkId"),
+            self.DocIdRole: QtCore.QByteArray(b"docId"),
+            self.FilenameRole: QtCore.QByteArray(b"filename"),
+            self.PathRole: QtCore.QByteArray(b"path"),
+            self.SectionLabelRole: QtCore.QByteArray(b"sectionLabel"),
+            self.PageNumberRole: QtCore.QByteArray(b"pageNumber"),
+            self.SnippetRole: QtCore.QByteArray(b"snippet"),
+            self.ScoreRole: QtCore.QByteArray(b"score"),
+            self.CitationRole: QtCore.QByteArray(b"citation"),
+        }
+
+    def data(
+        self,
+        index: QtCore.QModelIndex | QtCore.QPersistentModelIndex,
+        role: int = QtCore.Qt.ItemDataRole.DisplayRole,
+    ) -> Any:
+        if not index.isValid() or not (0 <= index.row() < len(self._items)):
+            return None
+        item = self._items[index.row()]
+        return {
+            self.ChunkIdRole: item.chunk_id,
+            self.DocIdRole: item.doc_id,
+            self.FilenameRole: item.filename,
+            self.PathRole: item.path,
+            self.SectionLabelRole: item.section_label,
+            self.PageNumberRole: item.page_number,
+            self.SnippetRole: item.snippet,
+            self.ScoreRole: item.score,
+            self.CitationRole: item.citation,
+        }.get(role)
+
+    def set_items(self, items: list[RagMatchListItem]) -> None:
+        self.beginResetModel()
+        self._items = list(items)
+        self.endResetModel()
+        self.countChanged.emit()
+
+    def items(self) -> list[RagMatchListItem]:
         return list(self._items)

@@ -527,6 +527,11 @@ Window {
             }
         }
 
+        // First-Run Desktop Onboarding Wizard Overlay
+        OnboardingWizard {
+            anchors.fill: parent
+        }
+
         // Tier-2 / Tier-3 Modal Confirmation Overlay
         ConfirmationModal {
             anchors.fill: parent

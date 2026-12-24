@@ -61,6 +61,8 @@ def create_qml_engine(
     ctx.setContextProperty("workflowModel", bridge.workflow_model)
     ctx.setContextProperty("workflowRunModel", bridge.workflow_run_model)
     ctx.setContextProperty("toolRiskModel", bridge.tool_risk_model)
+    ctx.setContextProperty("ragDocModel", bridge.rag_doc_model)
+    ctx.setContextProperty("ragMatchModel", bridge.rag_match_model)
 
     for qml_name in ("FloatingOrb.qml", "MainHUD.qml"):
         qml_path = root_dir / qml_name
@@ -93,6 +95,7 @@ class JarvisGuiApp:
         engine_factory: EngineFactory | None = None,
         enable_tray: bool = True,
         enable_hotkey: bool = True,
+        open_onboarding_on_first_run: bool = False,
     ) -> None:
         self._settings = settings
         if echo_guard_mode is not None:
@@ -109,6 +112,7 @@ class JarvisGuiApp:
         )
         self._enable_tray = enable_tray
         self._enable_hotkey = enable_hotkey
+        self._open_onboarding_on_first_run = open_onboarding_on_first_run
 
         self._qt_app: QtWidgets.QApplication | None = None
         self._bridge: JarvisBridge | None = None
@@ -235,6 +239,8 @@ class JarvisGuiApp:
             err = self._worker_error
             self.shutdown()
             raise RuntimeError(f"Failed to start JARVIS worker: {err}") from err
+        if self._open_onboarding_on_first_run:
+            bridge.maybeOpenOnboardingOnFirstRun()
 
     def shutdown(self) -> None:
         """Cleanly unregister hotkeys, stop asyncio SessionManager, and exit Qt loop."""
@@ -298,5 +304,6 @@ def run_gui_app(
         start_offline=start_offline,
         enable_vision=enable_vision,
         echo_guard_mode=echo_guard_mode,
+        open_onboarding_on_first_run=True,
     )
     return gui.run()

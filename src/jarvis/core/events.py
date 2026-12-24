@@ -236,3 +236,13 @@ class WorkflowTriggeredEvent(BaseEvent):
     trigger_source: str
     status: Literal["succeeded", "partial", "skipped_unattended", "failed"]
     summary: str = ""
+
+
+class RagUpdatedEvent(BaseEvent):
+    """Emitted when documents are indexed, reindexed, or removed from local RAG."""
+
+    operation: Literal["scan", "index", "reindex", "remove", "error"]
+    doc_count: int = 0
+    chunk_count: int = 0
+    path: str | None = None
+    error: str | None = None

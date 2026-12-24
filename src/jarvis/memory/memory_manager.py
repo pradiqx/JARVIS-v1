@@ -60,6 +60,11 @@ class MemoryManager:
         return self._db
 
     @property
+    def embedder(self) -> TextEmbedder:
+        """Expose shared multilingual embedding backend."""
+        return self._embedder
+
+    @property
     def working(self) -> WorkingMemory:
         """Expose Layer-1 working memory buffer."""
         return self._working

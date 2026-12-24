@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import SecretStr
-from PySide6 import QtCore
+from PySide6 import QtCore, QtWidgets
 
 from jarvis.audio.devices import list_audio_devices
 from jarvis.brain.voices import list_prebuilt_voices
@@ -34,6 +34,7 @@ from jarvis.core.events import (
     MCPUpdatedEvent,
     MemoryUpdatedEvent,
     PluginsUpdatedEvent,
+    RagUpdatedEvent,
     ReminderTriggeredEvent,
     ScreenVisionStatusEvent,
     SystemAlertEvent,
@@ -57,6 +58,10 @@ from jarvis.gui.models import (
     MemoryListModel,
     PluginListItem,
     PluginListModel,
+    RagDocumentListItem,
+    RagDocumentListModel,
+    RagMatchListItem,
+    RagMatchListModel,
     ToolRiskListItem,
     ToolRiskListModel,
     TranscriptEntry,
@@ -67,7 +72,9 @@ from jarvis.gui.models import (
     WorkflowRunListModel,
 )
 from jarvis.mcp_client import MCPServerConfig, MCPServerRecord
+from jarvis.onboarding import DesktopOnboardingService
 from jarvis.plugins import PluginRecord
+from jarvis.rag import RagChunkMatch, RagDocumentRecord
 from jarvis.security.audit_logger import AuditEntry
 from jarvis.security.dpapi_secrets import DPAPISecretStore
 from jarvis.workflows import (
@@ -143,6 +150,8 @@ class JarvisBridge(QtCore.QObject):
     restChanged = QtCore.Signal()
     workflowsChanged = QtCore.Signal()
     pluginsSubTabChanged = QtCore.Signal()
+    ragChanged = QtCore.Signal()
+    onboardingChanged = QtCore.Signal()
     settingsChanged = QtCore.Signal()
     quitRequested = QtCore.Signal()
 
@@ -173,6 +182,10 @@ class JarvisBridge(QtCore.QObject):
     _evWorkflowUpdated = QtCore.Signal(str, str, int, str)
     _evWorkflowTriggered = QtCore.Signal(str, str, str, str, str)
     _evToolRiskRows = QtCore.Signal(object)
+    _evRagRows = QtCore.Signal(object, int, int, str)
+    _evRagSearchRows = QtCore.Signal(object, str)
+    _evRagUpdated = QtCore.Signal(str, int, int, str, str)
+    _evOnboardingChecks = QtCore.Signal(object, bool, bool, str)
     _evVoicesLoaded = QtCore.Signal(object, str)
     _evSettingsFeedback = QtCore.Signal(str, bool)
 
@@ -197,6 +210,9 @@ class JarvisBridge(QtCore.QObject):
         self._workflow_model = WorkflowListModel(parent=self)
         self._workflow_run_model = WorkflowRunListModel(parent=self)
         self._tool_risk_model = ToolRiskListModel(parent=self)
+        self._rag_doc_model = RagDocumentListModel(parent=self)
+        self._rag_match_model = RagMatchListModel(parent=self)
+        self._onboarding_service = DesktopOnboardingService(settings)
 
         self._session_manager: SessionManager | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -228,7 +244,16 @@ class JarvisBridge(QtCore.QObject):
         # Memory inspector & audit filters
         self._memory_query = ""
         self._memory_status_text = "Ready"
+        self._memory_sub_tab = "facts"
         self._audit_query = ""
+        self._rag_doc_count = 0
+        self._rag_chunk_count = 0
+        self._rag_status_text = "No documents indexed yet."
+        self._onboarding_open = False
+        self._onboarding_status_text = "Ready for preflight check."
+        self._onboarding_checks: list[dict[str, str]] = []
+        self._autostart_enabled = bool(settings.onboarding.autostart_enabled)
+        self._desktop_shortcut_exists = False
         self._audit_tier = "all"
         self._audit_decision = "all"
         self._audit_summary_text = "No audit entries loaded."
@@ -294,6 +319,10 @@ class JarvisBridge(QtCore.QObject):
         self._evWorkflowUpdated.connect(self._apply_workflow_updated)
         self._evWorkflowTriggered.connect(self._apply_workflow_triggered)
         self._evToolRiskRows.connect(self._apply_tool_risk_rows)
+        self._evRagRows.connect(self._apply_rag_rows)
+        self._evRagSearchRows.connect(self._apply_rag_search_rows)
+        self._evRagUpdated.connect(self._apply_rag_updated)
+        self._evOnboardingChecks.connect(self._apply_onboarding_checks)
         self._evVoicesLoaded.connect(self._apply_voices_loaded)
         self._evSettingsFeedback.connect(self._apply_settings_feedback)
 
@@ -306,6 +335,16 @@ class JarvisBridge(QtCore.QObject):
     def memory_model(self) -> MemoryListModel:
         """Expose reactive QAbstractListModel for MemoryInspector."""
         return self._memory_model
+
+    @property
+    def rag_doc_model(self) -> RagDocumentListModel:
+        """Expose reactive QAbstractListModel for indexed RAG documents."""
+        return self._rag_doc_model
+
+    @property
+    def rag_match_model(self) -> RagMatchListModel:
+        """Expose reactive QAbstractListModel for cited RAG search results."""
+        return self._rag_match_model
 
     @property
     def memory_history_model(self) -> MemoryHistoryListModel:
@@ -599,6 +638,52 @@ class JarvisBridge(QtCore.QObject):
         base = labels.get(src, src)
         return f"{base} (overrides differing OS env)" if conflict else base
 
+    # ---- Local RAG & Onboarding Properties ----
+
+    @QtCore.Property(str, notify=memoryInfoChanged)
+    def memorySubTab(self) -> str:
+        return self._memory_sub_tab
+
+    @QtCore.Property(int, notify=ragChanged)
+    def ragDocCount(self) -> int:
+        return self._rag_doc_count
+
+    @QtCore.Property(int, notify=ragChanged)
+    def ragChunkCount(self) -> int:
+        return self._rag_chunk_count
+
+    @QtCore.Property(str, notify=ragChanged)
+    def ragStatusText(self) -> str:
+        return self._rag_status_text
+
+    @QtCore.Property(bool, notify=ragChanged)
+    def ragAutoInject(self) -> bool:
+        return bool(self._settings.rag.auto_inject_context)
+
+    @QtCore.Property(bool, notify=onboardingChanged)
+    def onboardingOpen(self) -> bool:
+        return self._onboarding_open
+
+    @QtCore.Property(bool, notify=onboardingChanged)
+    def onboardingCompleted(self) -> bool:
+        return bool(self._settings.onboarding.completed)
+
+    @QtCore.Property(str, notify=onboardingChanged)
+    def onboardingStatusText(self) -> str:
+        return self._onboarding_status_text
+
+    @QtCore.Property("QVariantList", notify=onboardingChanged)
+    def onboardingChecks(self) -> list[dict[str, str]]:
+        return list(self._onboarding_checks)
+
+    @QtCore.Property(bool, notify=onboardingChanged)
+    def autostartEnabled(self) -> bool:
+        return self._autostart_enabled
+
+    @QtCore.Property(bool, notify=onboardingChanged)
+    def desktopShortcutExists(self) -> bool:
+        return self._desktop_shortcut_exists
+
     # ---- SessionManager & EventBus Wiring ----
 
     def attach(
@@ -637,8 +722,10 @@ class JarvisBridge(QtCore.QObject):
             self.refreshWorkflows()
             self.refreshWorkflowRuns()
             self.refreshToolRisks("")
+            self.refreshRagDocuments()
 
         self.refreshAudioDevices()
+        self.refreshOnboardingChecks()
 
         def _safe_emit(sig: Any, *args: Any) -> None:
             with contextlib.suppress(RuntimeError):
@@ -752,6 +839,17 @@ class JarvisBridge(QtCore.QObject):
                     e.trigger_source,
                     e.status,
                     e.summary,
+                ),
+            ),
+            event_bus.subscribe(
+                RagUpdatedEvent,
+                lambda e: _safe_emit(
+                    self._evRagUpdated,
+                    e.operation,
+                    int(e.doc_count),
+                    int(e.chunk_count),
+                    e.path or "",
+                    e.error or "",
                 ),
             ),
         ]
@@ -1107,6 +1205,49 @@ class JarvisBridge(QtCore.QObject):
             meta="WORKFLOW",
         )
 
+    @QtCore.Slot(object, int, int, str)
+    def _apply_rag_rows(
+        self, items: list[RagDocumentListItem], doc_count: int, chunk_count: int, status_text: str
+    ) -> None:
+        self._rag_doc_model.set_items(items)
+        self._rag_doc_count = doc_count
+        self._rag_chunk_count = chunk_count
+        self._rag_status_text = status_text
+        self.ragChanged.emit()
+
+    @QtCore.Slot(object, str)
+    def _apply_rag_search_rows(self, items: list[RagMatchListItem], status_text: str) -> None:
+        self._rag_match_model.set_items(items)
+        self._rag_status_text = status_text
+        self.ragChanged.emit()
+
+    @QtCore.Slot(str, int, int, str, str)
+    def _apply_rag_updated(
+        self, operation: str, _doc_count: int, _chunk_count: int, path: str, error: str
+    ) -> None:
+        self._emit_rag_snapshot()
+        if error:
+            self._transcript_model.add_system_note(
+                speaker="system",
+                text=f"Docs RAG {operation} ({path or 'workspace'}) error: {error}",
+                kind="alert",
+                meta="DOCS",
+            )
+
+    @QtCore.Slot(object, bool, bool, str)
+    def _apply_onboarding_checks(
+        self,
+        checks: list[dict[str, str]],
+        desktop_exists: bool,
+        autostart_on: bool,
+        status_text: str,
+    ) -> None:
+        self._onboarding_checks = checks
+        self._desktop_shortcut_exists = desktop_exists
+        self._autostart_enabled = autostart_on
+        self._onboarding_status_text = status_text
+        self.onboardingChanged.emit()
+
     @QtCore.Slot(object, str)
     def _apply_voices_loaded(self, options: list[dict[str, str]], status_text: str) -> None:
         self._loading_voices = False
@@ -1160,6 +1301,7 @@ class JarvisBridge(QtCore.QObject):
         self.activeTabChanged.emit()
         if clean == "memory":
             self.refreshMemory(self._memory_query)
+            self.refreshRagDocuments()
         elif clean == "workflows":
             self.refreshWorkflows()
             self.refreshWorkflowRuns()
@@ -2250,6 +2392,259 @@ class JarvisBridge(QtCore.QObject):
         await self._session_manager.workflow_engine.remove_workflow(workflow_id)
         self._emit_workflows_snapshot()
 
+    # ---- Local RAG Document Workspace Slots ----
+
+    @QtCore.Slot(str)
+    def setMemorySubTab(self, sub_tab: str) -> None:
+        """Switch MemoryInspector sub-view ('facts', 'history', 'docs')."""
+        clean = sub_tab.strip().lower()
+        if clean not in {"facts", "history", "docs"}:
+            return
+        self._memory_sub_tab = clean
+        self.memoryInfoChanged.emit()
+        if clean == "history":
+            self.refreshMemoryHistory()
+        elif clean == "docs":
+            self.refreshRagDocuments()
+
+    @staticmethod
+    def _rag_doc_to_item(doc: RagDocumentRecord) -> RagDocumentListItem:
+        return RagDocumentListItem(
+            doc_id=doc.id,
+            filename=doc.filename,
+            path=doc.path,
+            ext=doc.ext,
+            chunk_count=doc.chunk_count,
+            status=doc.status,
+            error_message=doc.error_message,
+            indexed_at_utc=doc.indexed_at_utc,
+        )
+
+    @staticmethod
+    def _rag_match_to_item(match: RagChunkMatch) -> RagMatchListItem:
+        return RagMatchListItem(
+            chunk_id=match.chunk_id,
+            doc_id=match.doc_id,
+            filename=match.filename,
+            path=match.path,
+            section_label=match.section_label,
+            page_number=int(match.page_number or 0),
+            snippet=match.text[:420],
+            score=float(match.score),
+            citation=match.citation,
+        )
+
+    def _emit_rag_snapshot(self, custom_status: str | None = None) -> None:
+        if self._session_manager is None:
+            return
+        rag = self._session_manager.rag_manager
+        docs = rag.list_documents(limit=500)
+        stats = rag.stats()
+        items = [self._rag_doc_to_item(d) for d in docs]
+        status = custom_status or f"{stats['doc_count']} doc(s), {stats['chunk_count']} chunk(s)"
+        self._evRagRows.emit(items, stats["doc_count"], stats["chunk_count"], status)
+
+    @QtCore.Slot()
+    def refreshRagDocuments(self) -> None:
+        """Refresh indexed RAG workspace documents list."""
+        self._emit_rag_snapshot()
+
+    @QtCore.Slot(str, bool)
+    def indexRagPath(self, raw_path: str, recursive: bool = True) -> None:
+        """Index a PathGuard-approved file or directory into local RAG."""
+        clean = raw_path.strip()
+        if not clean:
+            self._rag_status_text = "Enter or browse a file/folder path to index."
+            self.ragChanged.emit()
+            return
+        if self._session_manager is None:
+            return
+        self._rag_status_text = f"Indexing {Path(clean).name or clean}..."
+        self.ragChanged.emit()
+        self._dispatch(self._index_rag_path_async(clean, recursive))
+
+    async def _index_rag_path_async(self, raw_path: str, recursive: bool) -> None:
+        assert self._session_manager is not None
+        try:
+            summary = await self._session_manager.rag_manager.index_path(
+                raw_path, recursive=recursive
+            )
+            status = (
+                f"Indexed {summary.indexed_count} file(s), "
+                f"unchanged {summary.unchanged_count}, "
+                f"chunks +{summary.total_chunks}"
+            )
+            if summary.failed_count:
+                status += f", failed {summary.failed_count}"
+            self._emit_rag_snapshot(status)
+        except Exception as exc:
+            self._emit_rag_snapshot(f"Blocked / failed: {exc}")
+
+    @QtCore.Slot()
+    def reindexAllDocuments(self) -> None:
+        """Incrementally re-index all tracked RAG files whose SHA-256 changed."""
+        if self._session_manager is None:
+            return
+        self._rag_status_text = "Re-indexing modified documents..."
+        self.ragChanged.emit()
+        self._dispatch(self._reindex_all_docs_async())
+
+    async def _reindex_all_docs_async(self) -> None:
+        assert self._session_manager is not None
+        summary = await self._session_manager.rag_manager.reindex_all()
+        msg = (
+            f"Re-index complete: updated {summary.indexed_count}, "
+            f"unchanged {summary.unchanged_count}"
+        )
+        self._emit_rag_snapshot(msg)
+
+    @QtCore.Slot(int)
+    def removeRagDocument(self, doc_id: int) -> None:
+        """Delete an indexed document and its chunks from local RAG."""
+        if self._session_manager is None:
+            return
+        self._dispatch(self._remove_rag_doc_async(int(doc_id)))
+
+    async def _remove_rag_doc_async(self, doc_id: int) -> None:
+        assert self._session_manager is not None
+        await self._session_manager.rag_manager.remove_document(doc_id)
+        self._emit_rag_snapshot("Removed document from RAG workspace.")
+
+    @QtCore.Slot(str)
+    def searchRagDocuments(self, query: str) -> None:
+        """Run cited FTS5 + ONNX RRF search across indexed local documents."""
+        clean = query.strip()
+        if not clean:
+            self._evRagSearchRows.emit([], "Enter a question or keywords to search documents.")
+            return
+        if self._session_manager is None:
+            return
+        self._dispatch(self._search_rag_docs_async(clean))
+
+    async def _search_rag_docs_async(self, query: str) -> None:
+        assert self._session_manager is not None
+        matches = await self._session_manager.rag_manager.search(query, limit=8)
+        items = [self._rag_match_to_item(m) for m in matches]
+        self._evRagSearchRows.emit(items, f"Found {len(items)} cited chunk(s) for '{query}'.")
+
+    @QtCore.Slot(bool)
+    def setRagAutoInject(self, enabled: bool) -> None:
+        """Toggle optional live RAG snippet injection cleanly in runtime settings."""
+        self._settings.rag.auto_inject_context = bool(enabled)
+        self._settings_status_text = (
+            "Live RAG context auto-inject enabled (click Save Defaults to persist)."
+            if enabled
+            else "Live RAG context auto-inject disabled (explicit rag_search tool mode)."
+        )
+        self.ragChanged.emit()
+        self.settingsChanged.emit()
+
+    @QtCore.Slot(result=str)
+    def pickRagFile(self) -> str:
+        """Open native Windows file picker for RAG documents."""
+        if QtWidgets.QApplication.instance() is None:
+            return ""
+        doc_filter = (
+            "Documents (*.pdf *.docx *.xlsx *.md *.txt *.csv *.json *.yaml *.yml *.py)"
+            ";;All Files (*)"
+        )
+        selected, _ = QtWidgets.QFileDialog.getOpenFileName(
+            None,
+            "Select Document for JARVIS RAG",
+            str(Path.home() / "Documents"),
+            doc_filter,
+        )
+        return str(selected or "")
+
+    @QtCore.Slot(result=str)
+    def pickRagFolder(self) -> str:
+        """Open native Windows folder picker for RAG workspace indexing."""
+        if QtWidgets.QApplication.instance() is None:
+            return ""
+        selected = QtWidgets.QFileDialog.getExistingDirectory(
+            None,
+            "Select Folder for JARVIS RAG",
+            str(Path.home() / "Documents"),
+        )
+        return str(selected or "")
+
+    # ---- Desktop Onboarding & Windows Launcher Slots ----
+
+    def set_onboarding_service(self, service: DesktopOnboardingService) -> None:
+        """Inject custom DesktopOnboardingService (used cleanly in tests)."""
+        self._onboarding_service = service
+
+    @QtCore.Slot()
+    def refreshOnboardingChecks(self) -> None:
+        """Collect preflight readiness checks across Python, Key, Audio, Ollama & Shortcuts."""
+        checks = [c.to_dict() for c in self._onboarding_service.collect_preflight_checks()]
+        desk_exists = self._onboarding_service.resolve_desktop_shortcut_path().exists()
+        auto_on = self._onboarding_service.is_autostart_enabled()
+        ready_count = sum(1 for c in checks if c["status"] == "ok")
+        status = f"{ready_count}/{len(checks)} readiness checks passed."
+        self._apply_onboarding_checks(checks, desk_exists, auto_on, status)
+
+    @QtCore.Slot(bool)
+    def openOnboardingWizard(self, open_hud: bool = True) -> None:
+        """Open Desktop Setup & Onboarding Wizard overlay cleanly."""
+        self.refreshOnboardingChecks()
+        if open_hud:
+            self.setExpanded(True)
+        self._onboarding_open = True
+        self.onboardingChanged.emit()
+
+    @QtCore.Slot()
+    def maybeOpenOnboardingOnFirstRun(self) -> None:
+        """Open Setup Wizard automatically once if onboarding has not been completed."""
+        if self._settings.onboarding.completed:
+            return
+        self.openOnboardingWizard(True)
+
+    @QtCore.Slot()
+    def completeOnboarding(self) -> None:
+        """Persist onboarding.completed=True to user_settings.yaml and close wizard."""
+        with contextlib.suppress(Exception):
+            self._onboarding_service.mark_completed(True)
+        self._onboarding_open = False
+        self._onboarding_status_text = "Setup wizard completed and saved."
+        self.onboardingChanged.emit()
+        self.settingsChanged.emit()
+
+    @QtCore.Slot()
+    def skipOnboarding(self) -> None:
+        """Dismiss onboarding wizard cleanly and mark completed so it won't nag again."""
+        self.completeOnboarding()
+
+    @QtCore.Slot(bool, bool)
+    def createDesktopShortcuts(self, desktop: bool = True, start_menu: bool = True) -> None:
+        """Create WinError-4551-safe Desktop & Start Menu pythonw.exe shortcuts."""
+        try:
+            res = self._onboarding_service.install_shortcuts(desktop=desktop, start_menu=start_menu)
+            self._onboarding_status_text = res.message
+            self._settings_status_text = res.message
+        except Exception as exc:
+            self._onboarding_status_text = f"Shortcut setup failed: {exc}"
+            self._settings_status_text = self._onboarding_status_text
+        self.refreshOnboardingChecks()
+        self.settingsChanged.emit()
+
+    @QtCore.Slot(bool)
+    def setWindowsAutostart(self, enabled: bool) -> None:
+        """Enable/disable HKCU Run autostart (--gui --start-sleeping)."""
+        try:
+            state = self._onboarding_service.set_autostart(enabled)
+            self._onboarding_status_text = (
+                "Enabled sign-in autostart (--start-sleeping tray mode)."
+                if state
+                else "Disabled Windows sign-in autostart."
+            )
+            self._settings_status_text = self._onboarding_status_text
+        except Exception as exc:
+            self._onboarding_status_text = f"Autostart toggle failed: {exc}"
+            self._settings_status_text = self._onboarding_status_text
+        self.refreshOnboardingChecks()
+        self.settingsChanged.emit()
+
     # ---- Settings Drawer Slots ----
 
     @QtCore.Slot()
@@ -2612,6 +3007,7 @@ class JarvisBridge(QtCore.QObject):
             return
         if cmd in {
             "/memory",
+            "/docs",
             "/workflows",
             "/audit",
             "/plugins",
@@ -2621,8 +3017,27 @@ class JarvisBridge(QtCore.QObject):
             "/settings",
             "/live",
         }:
-            target_tab = "plugins" if cmd in {"/mcp", "/gallery", "/rest"} else cmd.lstrip("/")
+            target_tab = (
+                "plugins"
+                if cmd in {"/mcp", "/gallery", "/rest"}
+                else ("memory" if cmd == "/docs" else cmd.lstrip("/"))
+            )
             self.setActiveTab(target_tab)
+            if cmd == "/docs":
+                self.setMemorySubTab("docs")
+                if arg:
+                    sub_parts = arg.split(maxsplit=1)
+                    sub = sub_parts[0].lower()
+                    rest = sub_parts[1].strip() if len(sub_parts) > 1 else ""
+                    if sub == "index" and rest:
+                        self.indexRagPath(rest, True)
+                    elif sub == "reindex":
+                        self.reindexAllDocuments()
+                    elif sub == "search" and rest:
+                        self.searchRagDocuments(rest)
+                    else:
+                        self.searchRagDocuments(arg)
+                return
             if cmd == "/workflows" and arg:
                 sub_parts = arg.split()
                 sub = sub_parts[0].lower()
@@ -2708,6 +3123,10 @@ __all__ = [
     "MemoryListModel",
     "PluginListItem",
     "PluginListModel",
+    "RagDocumentListItem",
+    "RagDocumentListModel",
+    "RagMatchListItem",
+    "RagMatchListModel",
     "TranscriptEntry",
     "TranscriptListModel",
     "WorkflowListItem",

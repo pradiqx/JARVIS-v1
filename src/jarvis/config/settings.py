@@ -227,6 +227,8 @@ _DEFAULT_OFFLINE_TOOLS: list[str] = [
     "browser_inspect_dom",
     "browser_act",
     "manage_workflows",
+    "rag_search",
+    "manage_documents",
     "recall_memory",
     "remember_fact",
     "forget_memory",
@@ -288,6 +290,27 @@ class WorkflowsConfig(BaseModel):
     max_runs_history: int = Field(default=200, ge=20, le=2000)
 
 
+class RagConfig(BaseModel):
+    """Local RAG Document Workspace settings (pure-Python + SQLite FTS5 + ONNX RRF)."""
+
+    enabled: bool = True
+    chunk_chars: int = Field(default=900, ge=250, le=3000)
+    chunk_overlap_chars: int = Field(default=160, ge=0, le=800)
+    max_file_size_mb: int = Field(default=25, ge=1, le=200)
+    max_files_per_batch: int = Field(default=100, ge=1, le=1000)
+    default_top_k: int = Field(default=5, ge=1, le=20)
+    auto_inject_context: bool = False
+    auto_inject_max_chunks: int = Field(default=2, ge=1, le=5)
+
+
+class OnboardingConfig(BaseModel):
+    """First-run desktop onboarding state and Windows launcher integration flags."""
+
+    completed: bool = False
+    desktop_shortcut_created: bool = False
+    autostart_enabled: bool = False
+
+
 class JarvisSettings(BaseSettings):
     """Unified settings combining environment secrets and YAML configuration."""
 
@@ -331,6 +354,8 @@ class JarvisSettings(BaseSettings):
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     connectors: ConnectorsConfig = Field(default_factory=ConnectorsConfig)
     workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
+    rag: RagConfig = Field(default_factory=RagConfig)
+    onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
     security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
 
     @property
@@ -475,6 +500,8 @@ def save_user_settings(settings: JarvisSettings, path: Path | None = None) -> Pa
             "browser",
             "connectors",
             "workflows",
+            "rag",
+            "onboarding",
         )
     }
     payload["security"] = {

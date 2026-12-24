@@ -61,6 +61,14 @@ WORKFLOW_TEMPLATES: tuple[WorkflowTemplateSpec, ...] = (
         category="Wellbeing",
         description="Every 50 minutes: remind you gently to stretch, rest your eyes, and hydrate.",
     ),
+    WorkflowTemplateSpec(
+        id="docs_auto_reindex",
+        name="Auto-Index New Documents",
+        category="Files",
+        description=(
+            "Watch Documents folder and auto-index newly saved PDF, Word, Markdown, or code files."
+        ),
+    ),
 )
 
 _TEMPLATES_BY_ID: dict[str, WorkflowTemplateSpec] = {t.id: t for t in WORKFLOW_TEMPLATES}
@@ -207,6 +215,40 @@ def build_workflow_from_template(
                     kind="notify",
                     title="Clipboard Updated",
                     message="Captured clipboard update ({event.length} chars): {event.preview}",
+                    announce_voice=False,
+                ),
+            ],
+        )
+
+    if template_id == "docs_auto_reindex":
+        docs_dir = Path.home() / "Documents"
+        watch_target = str(docs_dir if docs_dir.exists() else settings.data_path)
+        return WorkflowDefinition(
+            id="docs_auto_reindex",
+            name="Auto-Index New Documents",
+            description="Auto-index newly created files in Documents into local RAG workspace.",
+            enabled=enabled,
+            allow_unattended_tier2=False,
+            cooldown_seconds=10,
+            trigger=WorkflowTriggerSpec(
+                type="event",
+                event_kind="file_created",
+                watch_path=watch_target,
+            ),
+            steps=[
+                WorkflowStepSpec(
+                    id="index_doc",
+                    kind="tool",
+                    tool_name="manage_documents",
+                    args={"action": "index_path", "path": "{event.path}"},
+                    save_as="rag_index",
+                    continue_on_error=True,
+                ),
+                WorkflowStepSpec(
+                    id="notify_rag",
+                    kind="notify",
+                    title="Document Indexed",
+                    message="Indexed new file into RAG workspace: {event.filename}",
                     announce_voice=False,
                 ),
             ],

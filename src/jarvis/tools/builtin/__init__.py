@@ -75,6 +75,7 @@ from jarvis.tools.builtin.productivity import (
     SetAlarmTool,
     SetTimerTool,
 )
+from jarvis.tools.builtin.rag_tools import ManageDocumentsTool, RagSearchTool
 from jarvis.tools.builtin.screen_vision import (
     CaptureOutcome,
     LookAtScreenTool,
@@ -129,6 +130,7 @@ from jarvis.tools.builtin.workflows_tool import ManageWorkflowsArgs, ManageWorkf
 if TYPE_CHECKING:
     from jarvis.config.settings import JarvisSettings
     from jarvis.memory.memory_manager import MemoryManager
+    from jarvis.rag.workspace import RagWorkspaceManager
     from jarvis.tools.registry import ToolRegistry
     from jarvis.workflows.engine import WorkflowEngine
 
@@ -153,8 +155,9 @@ def register_default_tools(
     office_backend: OfficeBackend | None = None,
     browser_backend: BrowserBackend | None = None,
     workflow_engine: WorkflowEngine | None = None,
+    rag_manager: RagWorkspaceManager | None = None,
 ) -> ProductivityStore:
-    """Register all built-in Inch 6-19 tools if absent."""
+    """Register all built-in Inch 6-20 tools if absent."""
     store = productivity_store or ProductivityStore(settings.db_path)
     sys_backend = system_backend or WindowsSystemBackend(workspace_root=settings.jarvis_home)
     launcher_backend = app_backend or WindowsAppLauncherBackend()
@@ -239,6 +242,13 @@ def register_default_tools(
         )
     if workflow_engine is not None:
         defaults.append(ManageWorkflowsTool(engine=workflow_engine))
+    if rag_manager is not None:
+        defaults.extend(
+            [
+                RagSearchTool(rag_manager=rag_manager),
+                ManageDocumentsTool(rag_manager=rag_manager),
+            ]
+        )
     for tool in defaults:
         if registry.get(tool.name) is None:
             registry.register(tool)
@@ -282,6 +292,7 @@ __all__ = [
     "ListRunningAppsTool",
     "LookAtScreenTool",
     "ManageAlertsTool",
+    "ManageDocumentsTool",
     "ManageNotesTasksTool",
     "ManageWorkflowsArgs",
     "ManageWorkflowsTool",
@@ -300,6 +311,7 @@ __all__ = [
     "PowerControlTool",
     "PressHotkeyTool",
     "ProductivityStore",
+    "RagSearchTool",
     "RawCapture",
     "ReadTextFileTool",
     "RecallMemoryTool",

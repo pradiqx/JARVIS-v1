@@ -45,6 +45,7 @@ from jarvis.core.state_machine import AssistantStateMachine
 from jarvis.mcp_client import MCPClientManager
 from jarvis.memory.memory_manager import MemoryManager
 from jarvis.plugins import PluginLifecycleManager
+from jarvis.rag import RagWorkspaceManager
 from jarvis.security import AuditLogger, ConfirmationBroker, SecurityPolicyEngine
 from jarvis.tools import ToolExecutor, ToolRegistry
 from jarvis.tools.builtin import (
@@ -164,6 +165,7 @@ class SessionManager:
         browser_manager: BrowserSessionManager | None = None,
         connector_manager: ConnectorLifecycleManager | None = None,
         workflow_engine: WorkflowEngine | None = None,
+        rag_manager: RagWorkspaceManager | None = None,
         offline_engine: SessionEngine | None = None,
         cloud_probe_fn: Callable[[], Awaitable[bool]] | None = None,
         start_offline: bool = False,
@@ -213,6 +215,12 @@ class SessionManager:
         self._productivity_store = productivity_store or ProductivityStore(settings.db_path)
         self._memory_manager = memory_manager or MemoryManager(
             settings=settings, event_bus=event_bus
+        )
+        self._rag_manager = rag_manager or RagWorkspaceManager(
+            settings=settings,
+            db=self._memory_manager.db,
+            embedder=self._memory_manager.embedder,
+            event_bus=event_bus,
         )
         self._policy_engine = policy_engine or SecurityPolicyEngine(settings.security)
         if screen_vision_controller is not None:
@@ -315,6 +323,7 @@ class SessionManager:
             screen_vision_controller=self._vision_controller,
             browser_backend=self._browser_manager,
             workflow_engine=self._workflow_engine,
+            rag_manager=self._rag_manager,
         )
 
     def _is_idle_for_proactive_voice(self) -> bool:
@@ -407,6 +416,11 @@ class SessionManager:
         return self._workflow_engine
 
     @property
+    def rag_manager(self) -> RagWorkspaceManager:
+        """Expose PathGuard-enforced Local RAG Document Workspace."""
+        return self._rag_manager
+
+    @property
     def active_engine(self) -> SessionEngine:
         """Return currently active brain engine (Gemini Live or OfflineFallbackEngine)."""
         return self._engine
@@ -435,9 +449,18 @@ class SessionManager:
         """Latest resumable Gemini Live session handle."""
         return self._resume_handle
 
-    def current_instruction(self, *, offline_compact: bool | None = None) -> str:
+    def current_instruction(
+        self,
+        *,
+        offline_compact: bool | None = None,
+        extra_rag_context: str | None = None,
+    ) -> str:
         """Build active system instruction from current brain settings and memory context."""
         memory_context = self._memory_manager.build_session_context()
+        if extra_rag_context:
+            memory_context = (
+                f"{memory_context}\n\n{extra_rag_context}" if memory_context else extra_rag_context
+            )
         use_compact = (
             self._state_machine.state == AssistantState.OFFLINE_MODE
             if offline_compact is None
@@ -702,6 +725,16 @@ class SessionManager:
         await self._memory_manager.record_turn(
             speaker="user", text=event.text, language=event.language
         )
+
+        if self._settings.rag.auto_inject_context and self._engine.is_connected:
+            try:
+                rag_ctx = await self._rag_manager.format_auto_context(event.text)
+                if rag_ctx:
+                    await self._engine.update_context(
+                        system_instruction=self.current_instruction(extra_rag_context=rag_ctx)
+                    )
+            except Exception as exc:
+                logger.debug("rag_auto_context_skipped", error=str(exc))
 
         lowered = event.text.lower()
         if (
@@ -1033,6 +1066,15 @@ class SessionManager:
             )
             return
         self._last_activity_ts = time.monotonic()
+        if self._settings.rag.auto_inject_context:
+            try:
+                rag_ctx = await self._rag_manager.format_auto_context(text)
+                if rag_ctx:
+                    await self._engine.update_context(
+                        system_instruction=self.current_instruction(extra_rag_context=rag_ctx)
+                    )
+            except Exception as exc:
+                logger.debug("rag_send_text_context_skipped", error=str(exc))
         await self._engine.send_text(text)
 
     async def stop_speaking(self) -> None:

@@ -414,7 +414,7 @@ async def test_session_manager_triggers_timer_chimes_and_confirmation_cue(
         text_only=True,
     )
 
-    assert len(mgr.tool_registry.list_tools()) == 49
+    assert len(mgr.tool_registry.list_tools()) == 51
     for expected in (
         "web_search",
         "read_text_file",
@@ -423,6 +423,8 @@ async def test_session_manager_triggers_timer_chimes_and_confirmation_cue(
         "press_hotkey",
         "inspect_ui_controls",
         "control_ui_element",
+        "rag_search",
+        "manage_documents",
         "explorer_context",
         "media_control",
         "office_bridge",

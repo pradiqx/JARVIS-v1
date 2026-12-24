@@ -56,7 +56,7 @@ async def test_session_manager_workflows_tool_offline_catalog_and_announcements(
 
         # 2. List templates via built-in tool (Tier 1 SAFE)
         tpl_res = await wf_tool.execute(wf_tool.args_schema(action="templates"))
-        assert tpl_res.success is True and tpl_res.data["count"] == 5
+        assert tpl_res.success is True and tpl_res.data["count"] == 6
 
         # 3. Create an interval/cron routine via `manage_workflows` & run immediately
         create_res = await wf_tool.execute(

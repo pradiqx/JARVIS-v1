@@ -15,9 +15,50 @@ Item {
         anchors.fill: parent
         spacing: 8
 
-        // Top toolbar: status, Consolidate, Incognito, + Fact
+        // Sub-view Segmented Bar: Facts | History | Docs
         RowLayout {
             Layout.fillWidth: true
+            spacing: 6
+
+            Repeater {
+                model: [
+                    {id: "facts", label: "Facts"},
+                    {id: "history", label: "History (" + memoryHistoryModel.count + ")"},
+                    {id: "docs", label: "Docs (" + jarvisBridge.ragDocCount + ")"}
+                ]
+                delegate: Button {
+                    required property var modelData
+                    readonly property bool selected: jarvisBridge.memorySubTab === modelData.id
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: 26
+                    text: modelData.label
+                    onClicked: {
+                        jarvisBridge.setMemorySubTab(modelData.id)
+                        memRoot.showHistory = (modelData.id === "history")
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: selected ? "#04161F" : "#A9C9DF"
+                        font.pixelSize: 10
+                        font.bold: selected
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: selected ? "#00E5FF" : "#111D2C"
+                        border.width: 1
+                        border.color: selected ? "#00E5FF" : "#27415C"
+                    }
+                }
+            }
+        }
+
+        // Top toolbar: status, Consolidate, Incognito, + Fact (hidden in Docs view)
+        RowLayout {
+            Layout.fillWidth: true
+            visible: jarvisBridge.memorySubTab !== "docs"
             spacing: 6
 
             Text {
@@ -88,9 +129,10 @@ Item {
             }
         }
 
-        // Hybrid recall search bar
+        // Hybrid recall search bar (Facts/History view)
         RowLayout {
             Layout.fillWidth: true
+            visible: jarvisBridge.memorySubTab !== "docs"
             spacing: 6
 
             TextField {
@@ -160,6 +202,7 @@ Item {
         // History, Export & Import Backup toolbar
         RowLayout {
             Layout.fillWidth: true
+            visible: jarvisBridge.memorySubTab !== "docs"
             spacing: 6
 
             Button {
@@ -233,7 +276,7 @@ Item {
         // Collapsible Profile Revision History Panel
         Rectangle {
             Layout.fillWidth: true
-            visible: memRoot.showHistory
+            visible: jarvisBridge.memorySubTab === "history" || memRoot.showHistory
             implicitHeight: historyCol.implicitHeight + 14
             radius: 10
             color: "#D00D1726"
@@ -341,7 +384,7 @@ Item {
         // Collapsible Add / Update Fact card
         Rectangle {
             Layout.fillWidth: true
-            visible: memRoot.showEditor
+            visible: memRoot.showEditor && jarvisBridge.memorySubTab !== "docs"
             implicitHeight: editorCol.implicitHeight + 16
             radius: 10
             color: "#D00D1726"
@@ -458,10 +501,358 @@ Item {
             }
         }
 
+        // ---- Local RAG Document Workspace Sub-View ----
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: jarvisBridge.memorySubTab === "docs"
+            spacing: 7
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                Text {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    text: jarvisBridge.ragStatusText
+                    color: "#8EC3D8"
+                    font.family: jarvisBridge.tamilFont
+                    font.pixelSize: 11
+                    elide: Text.ElideRight
+                }
+                Button {
+                    implicitWidth: 74
+                    implicitHeight: 24
+                    text: "Re-Index"
+                    onClicked: jarvisBridge.reindexAllDocuments()
+                    contentItem: Text {
+                        text: parent.text
+                        color: "#7CFFC4"
+                        font.pixelSize: 10
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 6
+                        color: "#0F261D"
+                        border.width: 1
+                        border.color: "#28664E"
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 5
+                TextField {
+                    id: ragPathField
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: 30
+                    placeholderText: "File or folder path inside PathGuard roots..."
+                    placeholderTextColor: "#637E96"
+                    color: "#EAF6FC"
+                    font.pixelSize: 11
+                    leftPadding: 8
+                    rightPadding: 8
+                    background: Rectangle {
+                        radius: 7
+                        color: "#C00D1522"
+                        border.width: 1
+                        border.color: parent.activeFocus ? "#00E5FF" : "#24384E"
+                    }
+                }
+                Button {
+                    implicitWidth: 42
+                    implicitHeight: 30
+                    text: "File"
+                    onClicked: {
+                        var p = jarvisBridge.pickRagFile()
+                        if (p) ragPathField.text = p
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: "#A9C9DF"
+                        font.pixelSize: 10
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: "#121E2D"
+                        border.width: 1
+                        border.color: "#27415C"
+                    }
+                }
+                Button {
+                    implicitWidth: 54
+                    implicitHeight: 30
+                    text: "Folder"
+                    onClicked: {
+                        var d = jarvisBridge.pickRagFolder()
+                        if (d) ragPathField.text = d
+                    }
+                    contentItem: Text {
+                        text: parent.text
+                        color: "#A9C9DF"
+                        font.pixelSize: 10
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: "#121E2D"
+                        border.width: 1
+                        border.color: "#27415C"
+                    }
+                }
+                Button {
+                    implicitWidth: 52
+                    implicitHeight: 30
+                    text: "Index"
+                    onClicked: jarvisBridge.indexRagPath(ragPathField.text, true)
+                    contentItem: Text {
+                        text: parent.text
+                        color: "#04161F"
+                        font.pixelSize: 11
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: parent.hovered ? "#33EEFF" : "#00E5FF"
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 6
+                TextField {
+                    id: ragQueryField
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    implicitHeight: 30
+                    placeholderText: "Test RAG search & citations (English / தமிழ் / Tanglish)..."
+                    placeholderTextColor: "#637E96"
+                    color: "#EAF6FC"
+                    font.family: jarvisBridge.tamilFont
+                    font.pixelSize: 11
+                    leftPadding: 8
+                    rightPadding: 8
+                    onAccepted: jarvisBridge.searchRagDocuments(text)
+                    background: Rectangle {
+                        radius: 7
+                        color: "#C00D1522"
+                        border.width: 1
+                        border.color: parent.activeFocus ? "#00E5FF" : "#24384E"
+                    }
+                }
+                Button {
+                    implicitWidth: 88
+                    implicitHeight: 30
+                    text: "Search Docs"
+                    onClicked: jarvisBridge.searchRagDocuments(ragQueryField.text)
+                    contentItem: Text {
+                        text: parent.text
+                        color: "#04161F"
+                        font.pixelSize: 11
+                        font.bold: true
+                        horizontalAlignment: Text.AlignHCenter
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    background: Rectangle {
+                        radius: 7
+                        color: parent.hovered ? "#33EEFF" : "#00E5FF"
+                    }
+                }
+            }
+
+            // Indexed Files List
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: ragMatchModel.count === 0
+                Layout.preferredHeight: ragMatchModel.count > 0 ? 180 : 240
+                radius: 10
+                color: "#800B111C"
+                border.width: 1
+                border.color: "#223247"
+
+                Text {
+                    anchors.centerIn: parent
+                    visible: ragDocList.count === 0
+                    text: "No documents indexed yet. Browse a PDF, Word, Excel, Markdown, or code folder."
+                    color: "#6C88A0"
+                    font.pixelSize: 11
+                    wrapMode: Text.Wrap
+                    width: parent.width - 28
+                    horizontalAlignment: Text.AlignHCenter
+                }
+
+                ListView {
+                    id: ragDocList
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    spacing: 5
+                    model: ragDocModel
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    delegate: Rectangle {
+                        id: docRow
+                        required property int docId
+                        required property string filename
+                        required property string path
+                        required property string ext
+                        required property int chunkCount
+                        required property string status
+                        required property string errorMessage
+
+                        width: ragDocList.width
+                        implicitHeight: docCol.implicitHeight + 10
+                        radius: 7
+                        color: "#C8101826"
+                        border.width: 1
+                        border.color: docRow.status === "indexed" ? "#1E4B64" : "#6E2832"
+
+                        ColumnLayout {
+                            id: docCol
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 2
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: 6
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: docRow.filename
+                                    color: "#EAF5FB"
+                                    font.family: jarvisBridge.tamilFont
+                                    font.pixelSize: 11
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: docRow.chunkCount + " chunks"
+                                    color: "#7CFFC4"
+                                    font.pixelSize: 10
+                                }
+                                Text {
+                                    text: docRow.status.toUpperCase()
+                                    color: docRow.status === "indexed" ? "#00E5FF" : "#FF8A80"
+                                    font.pixelSize: 9
+                                    font.bold: true
+                                }
+                                Button {
+                                    implicitWidth: 48
+                                    implicitHeight: 20
+                                    text: "Remove"
+                                    onClicked: jarvisBridge.removeRagDocument(docRow.docId)
+                                    contentItem: Text {
+                                        text: parent.text
+                                        color: "#FF9AA2"
+                                        font.pixelSize: 9
+                                        horizontalAlignment: Text.AlignHCenter
+                                        verticalAlignment: Text.AlignVCenter
+                                    }
+                                    background: Rectangle {
+                                        radius: 4
+                                        color: "#28131A"
+                                    }
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: docRow.status === "error" ? docRow.errorMessage : docRow.path
+                                color: docRow.status === "error" ? "#FF8A80" : "#7D9AB2"
+                                font.pixelSize: 9
+                                elide: Text.ElideMiddle
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Cited Search Results Panel
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                visible: ragMatchModel.count > 0
+                radius: 10
+                color: "#800B111C"
+                border.width: 1
+                border.color: "#1F5068"
+
+                ListView {
+                    id: ragMatchList
+                    anchors.fill: parent
+                    anchors.margins: 6
+                    clip: true
+                    spacing: 5
+                    model: ragMatchModel
+                    ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+                    delegate: Rectangle {
+                        id: mRow
+                        required property string citation
+                        required property string snippet
+                        required property real score
+
+                        width: ragMatchList.width
+                        implicitHeight: mCol.implicitHeight + 12
+                        radius: 7
+                        color: "#C80D1726"
+                        border.width: 1
+                        border.color: "#254962"
+
+                        ColumnLayout {
+                            id: mCol
+                            anchors.fill: parent
+                            anchors.margins: 6
+                            spacing: 3
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                Text {
+                                    Layout.fillWidth: true
+                                    Layout.minimumWidth: 0
+                                    text: mRow.citation
+                                    color: "#00E5FF"
+                                    font.family: jarvisBridge.tamilFont
+                                    font.pixelSize: 10
+                                    font.bold: true
+                                    elide: Text.ElideRight
+                                }
+                                Text {
+                                    text: "RRF " + mRow.score.toFixed(4)
+                                    color: "#7CFFC4"
+                                    font.pixelSize: 9
+                                }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: mRow.snippet
+                                color: "#CBE0EE"
+                                font.family: jarvisBridge.tamilFont
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Scrollable memory items list
         Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            visible: jarvisBridge.memorySubTab !== "docs"
             radius: 12
             color: "#800B111C"
             border.width: 1

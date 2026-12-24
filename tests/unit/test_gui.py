@@ -624,7 +624,7 @@ async def test_command_center_queue_memory_audit_and_settings(
     bridge.sendText("/workflows")
     qt_app.processEvents()
     assert bridge.activeTab == "workflows"
-    assert len(bridge.workflowTemplates) == 5
+    assert len(bridge.workflowTemplates) == 6
 
     bridge.installWorkflowTemplate("pomodoro_focus_break")
     await _wait_until(
@@ -665,3 +665,128 @@ async def test_command_center_queue_memory_audit_and_settings(
 
     bridge.detach()
     await mgr.stop()
+
+
+async def test_rag_workspace_and_onboarding_wizard_gui(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.onboarding import DesktopOnboardingService
+
+    qt_app = _get_offscreen_qt_app()
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.memory.enable_embeddings = False
+
+    docs_dir = tmp_path / "workspace_docs"
+    docs_dir.mkdir(parents=True)
+    (docs_dir / "mission.md").write_text(
+        "# Propulsion\nIon thruster uses Xenon fuel at 3200s Isp.\n", encoding="utf-8"
+    )
+
+    bus = EventBus()
+    engine = _LifecycleEngine()
+    mgr = SessionManager(
+        settings=settings,
+        event_bus=bus,
+        engine=engine,
+        capture=_ControllableCapture(),  # type: ignore[arg-type]
+        playback=_FakePlayback(),  # type: ignore[arg-type]
+        vad=_StubVAD(tmp_path),
+        wake_detector=_StubWake(tmp_path),
+        text_only=True,
+    )
+    bridge = JarvisBridge(settings)
+
+    async def _wait_until(predicate: Any, timeout_s: float = 1.5) -> None:
+        deadline = asyncio.get_running_loop().time() + timeout_s
+        while asyncio.get_running_loop().time() < deadline:
+            qt_app.processEvents()
+            if predicate():
+                return
+            await asyncio.sleep(0.01)
+        qt_app.processEvents()
+        assert predicate()
+
+    class _FakeReg:
+        def __init__(self) -> None:
+            self.data: dict[str, str] = {}
+
+        def get_run_command(self, name: str) -> str | None:
+            return self.data.get(name)
+
+        def set_run_command(self, name: str, command: str) -> None:
+            self.data[name] = command
+
+        def delete_run_command(self, name: str) -> bool:
+            return self.data.pop(name, None) is not None
+
+    fake_desk = tmp_path / "Desktop"
+    fake_sm = tmp_path / "StartMenu"
+
+    def _fake_ps(_cmd: list[str]) -> tuple[int, str]:
+        fake_desk.mkdir(parents=True, exist_ok=True)
+        fake_sm.mkdir(parents=True, exist_ok=True)
+        (fake_desk / "JARVIS.lnk").write_bytes(b"lnk")
+        (fake_sm / "JARVIS.lnk").write_bytes(b"lnk")
+        return (0, "ok")
+
+    onb_svc = DesktopOnboardingService(
+        settings,
+        command_runner=_fake_ps,
+        registry_backend=_FakeReg(),
+        ollama_probe=lambda _url: True,
+        audio_probe=lambda: (1, 1),
+        desktop_dir=fake_desk,
+        start_menu_dir=fake_sm,
+    )
+    bridge.set_onboarding_service(onb_svc)
+
+    warnings: list[str] = []
+    qml_engine = create_qml_engine(bridge, warnings_sink=warnings)
+    loop = asyncio.get_running_loop()
+    bridge.attach(event_bus=bus, session_manager=mgr, loop=loop)
+    await mgr.start(start_sleeping=False)
+
+    try:
+        # 1. Docs RAG sub-tab via /docs command + indexing + cited search + remove
+        bridge.sendText(f"/docs index {docs_dir}")
+        qt_app.processEvents()
+        assert bridge.activeTab == "memory"
+        assert bridge.memorySubTab == "docs"
+        await _wait_until(lambda: bridge.ragDocCount == 1)
+
+        bridge.searchRagDocuments("Xenon thruster")
+        await _wait_until(lambda: len(bridge.rag_match_model.items()) == 1)
+        assert "mission.md · Propulsion" in bridge.rag_match_model.items()[0].citation
+
+        bridge.setRagAutoInject(True)
+        assert bridge.ragAutoInject is True
+
+        doc_id = bridge.rag_doc_model.items()[0].doc_id
+        bridge.removeRagDocument(doc_id)
+        await _wait_until(lambda: bridge.ragDocCount == 0)
+
+        # 2. Onboarding Wizard lifecycle & shortcut/autostart controls
+        bridge.maybeOpenOnboardingOnFirstRun()
+        qt_app.processEvents()
+        assert bridge.expanded is True
+        assert bridge.onboardingOpen is True
+        assert len(bridge.onboardingChecks) == 5
+
+        bridge.createDesktopShortcuts(True, True)
+        bridge.setWindowsAutostart(True)
+        qt_app.processEvents()
+        assert bridge.desktopShortcutExists is True
+        assert bridge.autostartEnabled is True
+
+        bridge.completeOnboarding()
+        qt_app.processEvents()
+        assert bridge.onboardingOpen is False
+        assert bridge.onboardingCompleted is True
+        assert warnings == []
+    finally:
+        bridge.detach()
+        await mgr.stop()
+        for obj in qml_engine.rootObjects():
+            obj.deleteLater()
+        qt_app.processEvents()

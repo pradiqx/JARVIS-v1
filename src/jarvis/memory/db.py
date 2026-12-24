@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
-CURRENT_MEMORY_SCHEMA_VERSION = 2
+CURRENT_MEMORY_SCHEMA_VERSION = 3
 
 
 def utc_now_iso() -> str:
@@ -68,6 +68,13 @@ class MemoryDatabase:
                 conn.execute(
                     "INSERT INTO schema_migrations (version, applied_at_utc) VALUES (?, ?)",
                     (2, utc_now_iso()),
+                )
+
+            if current_version < 3:
+                self._apply_v3(conn)
+                conn.execute(
+                    "INSERT INTO schema_migrations (version, applied_at_utc) VALUES (?, ?)",
+                    (3, utc_now_iso()),
                 )
 
     def _apply_v1(self, conn: sqlite3.Connection) -> None:
@@ -156,5 +163,49 @@ class MemoryDatabase:
             );
             CREATE INDEX IF NOT EXISTS idx_profile_history_changed
             ON profile_history(changed_at_utc DESC, id DESC);
+            """
+        )
+
+    def _apply_v3(self, conn: sqlite3.Connection) -> None:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS rag_documents (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                path TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                filename TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                sha256 TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                mtime_ns INTEGER NOT NULL DEFAULT 0,
+                chunk_count INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'indexed',
+                error_message TEXT NOT NULL DEFAULT '',
+                indexed_at_utc TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_rag_documents_indexed
+            ON rag_documents(indexed_at_utc DESC, id DESC);
+
+            CREATE TABLE IF NOT EXISTS rag_chunks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id INTEGER NOT NULL REFERENCES rag_documents(id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL,
+                section_label TEXT NOT NULL DEFAULT 'Body',
+                page_number INTEGER,
+                text TEXT NOT NULL,
+                char_count INTEGER NOT NULL DEFAULT 0,
+                embedding BLOB,
+                embedding_dim INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_rag_chunks_doc
+            ON rag_chunks(doc_id, chunk_index);
+
+            CREATE VIRTUAL TABLE IF NOT EXISTS rag_chunks_fts USING fts5(
+                chunk_id UNINDEXED,
+                doc_id UNINDEXED,
+                filename,
+                section_label,
+                text,
+                tokenize='unicode61 remove_diacritics 0'
+            );
             """
         )

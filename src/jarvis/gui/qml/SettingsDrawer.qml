@@ -689,6 +689,120 @@ Item {
                     }
                 }
 
+                // ---- Local RAG & Desktop Onboarding ----
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: ragSetupCol.implicitHeight + 18
+                    radius: 10
+                    color: "#B80D1524"
+                    border.width: 1
+                    border.color: "#213349"
+
+                    ColumnLayout {
+                        id: ragSetupCol
+                        anchors.fill: parent
+                        anchors.margins: 9
+                        spacing: 6
+
+                        Text {
+                            text: "LOCAL DOCS RAG & DESKTOP ONBOARDING"
+                            color: "#00E5FF"
+                            font.pixelSize: 10
+                            font.bold: true
+                            font.letterSpacing: 0.7
+                        }
+
+                        Button {
+                            Layout.fillWidth: true
+                            implicitHeight: 28
+                            text: jarvisBridge.ragAutoInject
+                                  ? "Auto-Inject Doc Snippets Into Live Turns: ON"
+                                  : "Auto-Inject Doc Snippets Into Live Turns: OFF"
+                            onClicked: jarvisBridge.setRagAutoInject(!jarvisBridge.ragAutoInject)
+                            contentItem: Text {
+                                text: parent.text
+                                color: jarvisBridge.ragAutoInject ? "#7CFFC4" : "#B8D2E6"
+                                font.pixelSize: 10
+                                font.bold: jarvisBridge.ragAutoInject
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 6
+                                color: jarvisBridge.ragAutoInject ? "#103224" : "#121E2D"
+                                border.width: 1
+                                border.color: jarvisBridge.ragAutoInject ? "#00E676" : "#27415C"
+                            }
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: 6
+
+                            Button {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                text: jarvisBridge.desktopShortcutExists
+                                      ? "Re-Create Shortcuts"
+                                      : "Create Desktop Shortcuts"
+                                onClicked: jarvisBridge.createDesktopShortcuts(true, true)
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: "#DDF3FA"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: "#122436"
+                                    border.width: 1
+                                    border.color: "#00B8D4"
+                                }
+                            }
+
+                            Button {
+                                Layout.fillWidth: true
+                                implicitHeight: 28
+                                text: jarvisBridge.autostartEnabled ? "Autostart: ON" : "Autostart: OFF"
+                                onClicked: jarvisBridge.setWindowsAutostart(!jarvisBridge.autostartEnabled)
+                                contentItem: Text {
+                                    text: parent.text
+                                    color: jarvisBridge.autostartEnabled ? "#7CFFC4" : "#B8D2E6"
+                                    font.pixelSize: 10
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                }
+                                background: Rectangle {
+                                    radius: 6
+                                    color: jarvisBridge.autostartEnabled ? "#103224" : "#121E2D"
+                                    border.width: 1
+                                    border.color: jarvisBridge.autostartEnabled ? "#00E676" : "#27415C"
+                                }
+                            }
+                        }
+
+                        Button {
+                            Layout.fillWidth: true
+                            implicitHeight: 28
+                            text: "Open First-Run Onboarding Wizard"
+                            onClicked: jarvisBridge.openOnboardingWizard(false)
+                            contentItem: Text {
+                                text: parent.text
+                                color: "#04161F"
+                                font.pixelSize: 11
+                                font.bold: true
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
+                            background: Rectangle {
+                                radius: 7
+                                color: parent.hovered ? "#33EEFF" : "#00E5FF"
+                            }
+                        }
+                    }
+                }
+
                 // ---- Custom PC Control Tool Risk Ranking ----
                 Rectangle {
                     Layout.fillWidth: true
