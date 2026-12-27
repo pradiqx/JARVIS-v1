@@ -21,7 +21,6 @@ dependencies = [
     "pydantic>=2.9.0",
     "pydantic-settings>=2.6.0",
     "pypdf>=5.0.0",
-    "pyside6-essentials>=6.7.0",
     "python-dotenv>=1.0.1",
     "pyyaml>=6.0.2",
     "screen-brightness-control>=0.24.0",

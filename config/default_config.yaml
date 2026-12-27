@@ -182,3 +182,17 @@ onboarding:
   desktop_shortcut_created: false
   autostart_enabled: false
 
+web:
+  enabled: true
+  host: "127.0.0.1"
+  port: 8765
+  auto_open_app_window: false
+  telemetry_interval_seconds: 2.0
+  max_log_lines: 250
+  theme: "cyan"
+  reduced_motion: false
+  sidebar_collapsed: false
+  developer_mode: false
+  safety_preset: "balanced"
+
+

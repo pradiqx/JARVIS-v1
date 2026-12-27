@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import dotenv_values
-from pydantic import BaseModel, Field, PrivateAttr, SecretStr
+from pydantic import BaseModel, Field, PrivateAttr, SecretStr, field_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -92,7 +92,7 @@ class MemoryConfig(BaseModel):
 
 
 class GUIConfig(BaseModel):
-    """PySide6 HUD configuration."""
+    """Desktop HUD and global hotkey configuration."""
 
     orb_always_on_top: bool = True
     hotkey: str = "Ctrl+Shift+J"
@@ -144,6 +144,7 @@ class SecurityPolicyConfig(BaseModel):
     tool_tier_overrides: dict[str, Literal["safe", "confirm", "restricted", "disabled"]] = Field(
         default_factory=dict
     )
+    _custom_guardrails_dirty: bool = PrivateAttr(default=False)
 
 
 class VisionConfig(BaseModel):
@@ -311,6 +312,30 @@ class OnboardingConfig(BaseModel):
     autostart_enabled: bool = False
 
 
+class WebPanelConfig(BaseModel):
+    """Localhost Chamfered Telemetry HUD web control server settings."""
+
+    enabled: bool = True
+    host: str = "127.0.0.1"
+    port: int = Field(default=8765, ge=1024, le=65535)
+    auto_open_app_window: bool = False
+    telemetry_interval_seconds: float = Field(default=2.0, ge=0.5, le=30.0)
+    max_log_lines: int = Field(default=250, ge=50, le=2000)
+    theme: Literal["cyan", "blue", "ember", "ice"] = "cyan"
+    reduced_motion: bool = False
+    sidebar_collapsed: bool = False
+    developer_mode: bool = False
+    safety_preset: Literal["strict", "balanced", "autonomous"] = "balanced"
+
+    @field_validator("theme", mode="before")
+    @classmethod
+    def _normalize_legacy_theme(cls, value: Any) -> Any:
+        raw = str(value or "cyan").strip().lower()
+        if raw in {"obsidian", "onyx_slate", "arc_cyan", "daylight"}:
+            return "cyan"
+        return raw
+
+
 class JarvisSettings(BaseSettings):
     """Unified settings combining environment secrets and YAML configuration."""
 
@@ -356,6 +381,7 @@ class JarvisSettings(BaseSettings):
     workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     rag: RagConfig = Field(default_factory=RagConfig)
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
+    web: WebPanelConfig = Field(default_factory=WebPanelConfig)
     security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
 
     @property
@@ -492,21 +518,35 @@ def save_user_settings(settings: JarvisSettings, path: Path | None = None) -> Pa
     payload: dict[str, Any] = {
         section: getattr(settings, section).model_dump(mode="json")
         for section in (
+            "app",
             "audio",
             "brain",
+            "lifecycle",
             "memory",
             "gui",
+            "tools",
             "vision",
+            "offline",
             "browser",
             "connectors",
             "workflows",
             "rag",
             "onboarding",
+            "web",
         )
     }
-    payload["security"] = {
+    dumped_sec = settings.security.model_dump(mode="json")
+    sec_payload: dict[str, Any] = {
+        "default_external_mcp_tier": dumped_sec["default_external_mcp_tier"],
+        "confirmation_timeout_seconds": dumped_sec["confirmation_timeout_seconds"],
+        "screen_vision_opt_in_required": dumped_sec["screen_vision_opt_in_required"],
         "tool_tier_overrides": dict(sorted(settings.security.tool_tier_overrides.items())),
     }
+    if settings.security._custom_guardrails_dirty:
+        sec_payload["allowed_roots"] = list(settings.security.allowed_roots)
+        sec_payload["blocked_paths"] = list(settings.security.blocked_paths)
+        sec_payload["blocked_shell_patterns"] = list(settings.security.blocked_shell_patterns)
+    payload["security"] = sec_payload
     tmp_path = target.with_name(f".{target.name}.tmp")
     tmp_path.write_text(
         yaml.safe_dump(payload, sort_keys=False, allow_unicode=True),
@@ -597,15 +637,38 @@ def load_settings(
         if user_cfg:
             if isinstance(user_cfg.get("security"), dict):
                 raw_sec = user_cfg["security"]
+                if raw_sec.get("default_external_mcp_tier") in {
+                    "safe",
+                    "confirm",
+                    "restricted",
+                    "disabled",
+                }:
+                    user_sec_overrides["default_external_mcp_tier"] = str(
+                        raw_sec["default_external_mcp_tier"]
+                    )
+                timeout_val = raw_sec.get("confirmation_timeout_seconds")
+                if (
+                    isinstance(timeout_val, (int, float))
+                    and not isinstance(timeout_val, bool)
+                    and float(timeout_val) > 0
+                ):
+                    user_sec_overrides["confirmation_timeout_seconds"] = float(timeout_val)
+                if isinstance(raw_sec.get("screen_vision_opt_in_required"), bool):
+                    user_sec_overrides["screen_vision_opt_in_required"] = bool(
+                        raw_sec["screen_vision_opt_in_required"]
+                    )
                 if isinstance(raw_sec.get("tool_tier_overrides"), dict):
-                    user_sec_overrides = {
-                        "tool_tier_overrides": {
-                            str(k): str(v)
-                            for k, v in raw_sec["tool_tier_overrides"].items()
-                            if str(k).strip()
-                            and str(v) in {"safe", "confirm", "restricted", "disabled"}
-                        }
+                    user_sec_overrides["tool_tier_overrides"] = {
+                        str(k): str(v)
+                        for k, v in raw_sec["tool_tier_overrides"].items()
+                        if str(k).strip()
+                        and str(v) in {"safe", "confirm", "restricted", "disabled"}
                     }
+                for key in ("allowed_roots", "blocked_paths", "blocked_shell_patterns"):
+                    if isinstance(raw_sec.get(key), list):
+                        user_sec_overrides[key] = [
+                            str(item).strip() for item in raw_sec[key] if str(item).strip()
+                        ]
             yaml_data = _deep_merge(
                 yaml_data, {k: v for k, v in user_cfg.items() if k != "security"}
             )
@@ -613,8 +676,16 @@ def load_settings(
         _read_yaml_dict(sec_file),
         jarvis_home=env_bootstrap.jarvis_home,
     )
+    has_custom_guardrails = any(
+        k in user_sec_overrides
+        for k in ("allowed_roots", "blocked_paths", "blocked_shell_patterns")
+    )
     if user_sec_overrides:
-        sec_data = _deep_merge(sec_data, user_sec_overrides)
+        expanded_user_sec = _expand_policy_placeholders(
+            user_sec_overrides,
+            jarvis_home=env_bootstrap.jarvis_home,
+        )
+        sec_data = _deep_merge(sec_data, expanded_user_sec)
 
     merged: dict[str, Any] = {**yaml_data}
     if sec_data:
@@ -636,6 +707,8 @@ def load_settings(
         _env_file=resolved_env if resolved_env.exists() else None,
         **merged,
     )
+    if has_custom_guardrails:
+        settings.security._custom_guardrails_dirty = True
     settings._env_file_path = resolved_env
     if ensure_dirs:
         settings.ensure_runtime_dirs()

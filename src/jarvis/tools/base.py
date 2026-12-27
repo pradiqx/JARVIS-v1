@@ -48,6 +48,7 @@ class ToolCallPayload:
     call_id: str
     name: str
     args: dict[str, Any] = field(default_factory=dict)
+    enforce_tier3: bool = False
 
 
 @dataclass(frozen=True)

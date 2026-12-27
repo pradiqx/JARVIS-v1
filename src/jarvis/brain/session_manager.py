@@ -171,6 +171,7 @@ class SessionManager:
         start_offline: bool = False,
         toast_notifier: Callable[[str, str], None] | None = None,
         text_only: bool = False,
+        enable_web_panel: bool | None = None,
         watchdog_interval_s: float = 1.0,
         metrics_callback: Callable[[TurnMetrics], None] | None = None,
     ) -> None:
@@ -187,6 +188,9 @@ class SessionManager:
         self._capture = capture
         self._playback = playback
         self._text_only = text_only
+        self._enable_web_panel = (
+            settings.web.enabled if enable_web_panel is None else bool(enable_web_panel)
+        )
         self._watchdog_interval_s = watchdog_interval_s
         self._external_metrics_cb = metrics_callback
 
@@ -213,6 +217,7 @@ class SessionManager:
 
         self._tool_registry = tool_registry or ToolRegistry()
         self._productivity_store = productivity_store or ProductivityStore(settings.db_path)
+        self._policy_engine = policy_engine or SecurityPolicyEngine(settings.security)
         self._memory_manager = memory_manager or MemoryManager(
             settings=settings, event_bus=event_bus
         )
@@ -221,8 +226,8 @@ class SessionManager:
             db=self._memory_manager.db,
             embedder=self._memory_manager.embedder,
             event_bus=event_bus,
+            path_guard=self._policy_engine.path_guard,
         )
-        self._policy_engine = policy_engine or SecurityPolicyEngine(settings.security)
         if screen_vision_controller is not None:
             self._vision_controller = screen_vision_controller
         else:
@@ -283,6 +288,12 @@ class SessionManager:
             on_tools_changed=self.refresh_tools,
         )
         self._connector_manager.set_on_tools_changed(self.refresh_tools)
+
+        from jarvis.web.server import WebControlServer
+
+        self._web_server: WebControlServer | None = (
+            WebControlServer(self) if self._enable_web_panel else None
+        )
 
         preroll_count = max(
             1, int(round(settings.audio.preroll_ms / float(settings.audio.chunk_ms)))
@@ -421,6 +432,31 @@ class SessionManager:
         return self._rag_manager
 
     @property
+    def settings(self) -> JarvisSettings:
+        """Expose unified runtime configuration."""
+        return self._settings
+
+    @property
+    def web_server(self) -> Any:
+        """Expose embedded WebControlServer when enabled, else None."""
+        return self._web_server
+
+    @property
+    def web_url(self) -> str:
+        """Loopback base URL for the embedded Control Center web UI."""
+        return self._web_server.base_url if self._web_server is not None else ""
+
+    @property
+    def web_launch_url(self) -> str:
+        """Token-authenticated loopback URL for 1-click launching the Control Center."""
+        return self._web_server.launch_url if self._web_server is not None else ""
+
+    @property
+    def engine_connected(self) -> bool:
+        """Return True when active brain engine session is connected."""
+        return self._engine.is_connected
+
+    @property
     def active_engine(self) -> SessionEngine:
         """Return currently active brain engine (Gemini Live or OfflineFallbackEngine)."""
         return self._engine
@@ -504,6 +540,40 @@ class SessionManager:
         self._policy_engine.clear_tool_tier_overrides()
         await self.refresh_tools()
 
+    def update_security_guardrails(
+        self,
+        *,
+        allowed_roots: list[str] | None = None,
+        blocked_paths: list[str] | None = None,
+        blocked_shell_patterns: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Update PathGuard & shell denylist live across PolicyEngine, RAG, and Workflows."""
+        updated = self._policy_engine.update_guardrails(
+            allowed_roots=allowed_roots,
+            blocked_paths=blocked_paths,
+            blocked_shell_patterns=blocked_shell_patterns,
+        )
+        self._rag_manager._path_guard.reload(self._settings.security)
+        return updated
+
+    async def panic_privacy_lockdown(self) -> dict[str, Any]:
+        """One-click privacy kill switch: Vision OFF, Incognito ON, Mic Muted."""
+        await self._vision_controller.disable(reason="panic_privacy")
+        await self._memory_manager.set_incognito(True)
+        self._muted = True
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="warning",
+                message="Privacy Lockdown activated: Vision OFF, Incognito ON, Mic MUTED.",
+                source="security.panic",
+            )
+        )
+        return {
+            "vision_enabled": self._vision_controller.enabled,
+            "incognito": self._memory_manager.incognito,
+            "muted": self._muted,
+        }
+
     def _bind_engine_callbacks(self, target_engine: SessionEngine) -> None:
         target_engine.set_audio_callback(self._on_audio_chunk)
         target_engine.set_turn_metrics_callback(self._on_turn_metrics)
@@ -586,12 +656,15 @@ class SessionManager:
             await self._connector_manager.startup_load()
 
         await self._workflow_engine.start()
+        if self._web_server is not None:
+            await self._web_server.start()
 
         should_sleep = (
             self._settings.lifecycle.start_sleeping if start_sleeping is None else start_sleeping
         )
         if should_sleep:
-            self._wake.ensure_loaded()
+            if not self._text_only:
+                self._wake.ensure_loaded()
             await self._state_machine.transition(AssistantState.SLEEPING, reason="startup")
         elif self._offline_pinned:
             await self.enter_offline_mode(reason="startup_offline", pinned=True)
@@ -633,6 +706,8 @@ class SessionManager:
         if self._offline_engine is not self._cloud_engine:
             await self._offline_engine.disconnect()
         await self._workflow_engine.stop()
+        if self._web_server is not None:
+            await self._web_server.stop()
         await self._mcp_manager.disconnect_all()
         await self._browser_manager.close()
         await self._safe_consolidate_memory()
@@ -670,6 +745,8 @@ class SessionManager:
         self._last_activity_ts = time.monotonic()
         self._turn_finished_event.set()
         self._echo_guard.end_speaker_turn()
+        if self._web_server is not None and metrics.ttfa_ms is not None:
+            self._web_server.record_ttfa_ms(int(round(metrics.ttfa_ms)))
         if self._external_metrics_cb is not None:
             self._external_metrics_cb(metrics)
         if (

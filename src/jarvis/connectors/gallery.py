@@ -79,38 +79,60 @@ GALLERY_PRESETS: tuple[GalleryPresetSpec, ...] = (
     ),
     GalleryPresetSpec(
         id="google_workspace",
-        name="Google Workspace (Gmail & Calendar)",
+        name="Google Workspace (Gmail, Calendar, Drive, Contacts & Tasks)",
         kind="native",
         category="Productivity",
         description=(
-            "List/send Gmail messages and view/create Google Calendar events using PKCE OAuth2."
+            "Full real Gmail (read, search, threads, send, reply, drafts, inbox triage), "
+            "Google Calendar events, Google Drive files, Contacts & Tasks via OAuth2 OR "
+            "30-second Gmail App Password (IMAP/SMTP)."
         ),
         docs_hint=(
-            "Create a Desktop App OAuth Client ID in Google Cloud Console, save ID below, "
-            "then click Connect Google."
+            "Fast Option: Enter your Gmail address + 16-char Google App Password. Full Suite: "
+            "Save Google Desktop OAuth Client ID and click Connect Google OAuth."
         ),
         supports_oauth=True,
         secret_fields=(
             GallerySecretField(
+                key="GMAIL_ADDRESS",
+                label="Gmail Address (App Password auth)",
+                required=False,
+                is_secret=False,
+                placeholder="you@gmail.com",
+            ),
+            GallerySecretField(
+                key="GMAIL_APP_PASSWORD",
+                label="Gmail 16-Char App Password",
+                required=False,
+                is_secret=True,
+                placeholder="xxxx xxxx xxxx xxxx",
+            ),
+            GallerySecretField(
                 key="GOOGLE_OAUTH_CLIENT_ID",
-                label="Google Desktop OAuth Client ID",
-                required=True,
+                label="Google Desktop OAuth Client ID (OAuth2 auth)",
+                required=False,
                 is_secret=False,
                 placeholder="123456-abc.apps.googleusercontent.com",
             ),
             GallerySecretField(
                 key="GOOGLE_OAUTH_CLIENT_SECRET",
-                label="OAuth Client Secret (optional)",
+                label="OAuth Client Secret (optional for PKCE)",
                 required=False,
                 is_secret=True,
-                placeholder="GOCSPX-... (optional for PKCE)",
+                placeholder="GOCSPX-...",
             ),
         ),
         tool_names=(
             "conn_gmail_list",
+            "conn_gmail_read",
             "conn_gmail_send",
+            "conn_gmail_draft",
+            "conn_gmail_modify",
             "conn_gcal_list_events",
             "conn_gcal_create_event",
+            "conn_gcal_manage",
+            "conn_google_people_tasks",
+            "conn_gdrive_files",
         ),
     ),
     GalleryPresetSpec(

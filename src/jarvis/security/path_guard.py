@@ -12,6 +12,7 @@ _PROTECTED_FILENAMES = frozenset(
     {
         ".env",
         "secrets.dpapi",
+        "runtime_session.json",
         "security_policy.yaml",
         "mcp_servers.json",
         "connectors.json",
@@ -49,12 +50,35 @@ class PathGuard:
     """Enforces allowed_roots, blocked_paths, and internal secret/config protection."""
 
     def __init__(self, policy: SecurityPolicyConfig) -> None:
+        self._policy = policy
+        self._allowed_roots: list[Path] = []
+        self._blocked_paths: list[Path] = []
+        self.reload(policy)
+
+    def reload(self, policy: SecurityPolicyConfig | None = None) -> None:
+        """Recompile canonical allowed_roots & blocked_paths live without restarting."""
+        if policy is not None:
+            self._policy = policy
         self._allowed_roots = [
-            Path(root).expanduser().resolve(strict=False) for root in policy.allowed_roots
+            Path(root).expanduser().resolve(strict=False)
+            for root in self._policy.allowed_roots
+            if str(root).strip()
         ]
         self._blocked_paths = [
-            Path(blocked).expanduser().resolve(strict=False) for blocked in policy.blocked_paths
+            Path(blocked).expanduser().resolve(strict=False)
+            for blocked in self._policy.blocked_paths
+            if str(blocked).strip()
         ]
+
+    @property
+    def allowed_roots(self) -> list[str]:
+        """Return configured allowed_roots strings."""
+        return list(self._policy.allowed_roots)
+
+    @property
+    def blocked_paths(self) -> list[str]:
+        """Return configured blocked_paths strings."""
+        return list(self._policy.blocked_paths)
 
     def check_path(self, raw_path: str | Path) -> PathCheckResult:
         """Canonicalize raw_path and verify it stays strictly within safe boundaries."""

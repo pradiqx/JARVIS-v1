@@ -57,13 +57,14 @@ class RagWorkspaceManager:
         db: MemoryDatabase,
         embedder: TextEmbedder | None = None,
         event_bus: EventBus | None = None,
+        path_guard: Any | None = None,
     ) -> None:
         from jarvis.security.path_guard import PathGuard
 
         self._settings = settings
         self._bus = event_bus
         self._embedder = embedder
-        self._path_guard = PathGuard(settings.security)
+        self._path_guard = path_guard or PathGuard(settings.security)
         self._store = RagStore(db, embedder=embedder)
         self._lock = asyncio.Lock()
 

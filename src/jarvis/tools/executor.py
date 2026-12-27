@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+from typing import Any
 from uuid import uuid4
 
 from pydantic import ValidationError
@@ -14,11 +15,48 @@ from jarvis.core.events import ToolCallRequestedEvent, ToolResultEvent
 from jarvis.security.audit_logger import AuditLogger, sanitize_arguments
 from jarvis.security.confirmation import ConfirmationBroker
 from jarvis.security.policy_engine import SecurityPolicyEngine
-from jarvis.security.tiers import PolicyAction, RiskTier
+from jarvis.security.tiers import PolicyAction, PolicyDecision, RiskTier
 from jarvis.tools.base import ToolCallPayload, ToolResult, ToolResultPayload
 from jarvis.tools.registry import ToolRegistry
 
 logger = get_logger("jarvis.tools.executor")
+
+
+def _compact_card_value(val: Any, *, depth: int = 0) -> Any:
+    """Bound structured tool data cleanly for live inline Generative UI cards."""
+    if depth >= 3:
+        return str(val)[:160]
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        return val if len(val) <= 280 else (val[:277] + "...")
+    if isinstance(val, (list, tuple)):
+        return [_compact_card_value(item, depth=depth + 1) for item in list(val)[:6]]
+    if isinstance(val, dict):
+        compact: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(val.items()):
+            if idx >= 16:
+                break
+            key_s = str(k)
+            if key_s in {"_untrusted_notice", "raw_html", "image_base64", "jpeg_base64"}:
+                continue
+            compact[key_s] = _compact_card_value(v, depth=depth + 1)
+        return compact
+    return str(val)[:160]
+
+
+def _build_safe_card_data(
+    result_data: dict[str, Any] | None, raw_args: dict[str, Any]
+) -> dict[str, Any]:
+    """Sanitize and bound tool results/arguments for safe WebSocket UI card rendering."""
+    sanitized_res = sanitize_arguments(result_data or {})
+    sanitized_args = sanitize_arguments(raw_args or {})
+    payload: dict[str, Any] = {}
+    if isinstance(sanitized_res, dict):
+        payload.update(_compact_card_value(sanitized_res))
+    if isinstance(sanitized_args, dict) and sanitized_args:
+        payload["_args"] = _compact_card_value(sanitized_args)
+    return payload
 
 
 class ToolExecutor:
@@ -124,6 +162,13 @@ class ToolExecutor:
             extra_paths=extra_paths,
             custom_denial=custom_denial,
         )
+        if call.enforce_tier3 and decision.action != PolicyAction.DENY:
+            decision = PolicyDecision(
+                action=PolicyAction.REQUIRE_CONFIRMATION,
+                tier=RiskTier.RESTRICTED,
+                reason="Critical PC power action requires Tier-3 2x confirmation.",
+                summary=decision.summary,
+            )
 
         await self._bus.publish(
             ToolCallRequestedEvent(
@@ -254,12 +299,14 @@ class ToolExecutor:
             outcome=outcome_text,
             duration_ms=duration_ms,
         )
+        card_data = _build_safe_card_data(result.data if result.success else {}, raw_args)
         await self._bus.publish(
             ToolResultEvent(
                 call_id=call.call_id,
                 tool_name=tool.name,
                 success=result.success,
                 summary=outcome_text,
+                data=card_data,
                 source="tools.executor",
             )
         )

@@ -108,4 +108,6 @@ def test_packaging_scripts_and_spec_exist() -> None:
     assert "pythonw.exe" in ps_install
     assert "-m jarvis.main --gui" in ps_install
     assert "WinError 4551" in spec_text
+    assert "jarvis/web/static" in spec_text
+    assert "jarvis.web" in spec_text and "jarvis.tray" in spec_text
     assert "jarvis.rag" in spec_text and "jarvis.onboarding" in spec_text

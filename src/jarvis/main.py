@@ -8,7 +8,8 @@ import contextlib
 import os
 import shutil
 import sys
-from collections.abc import Sequence
+import webbrowser
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 import httpx
@@ -18,18 +19,34 @@ from jarvis.audio import (
     AudioCapture,
     AudioDeviceInfo,
     AudioPlayback,
+    EchoGuardMode,
     bytes_to_int16,
     compute_rms,
     generate_tone_pcm16,
     list_audio_devices,
     resample_pcm16,
 )
-from jarvis.brain import format_voices_table, list_prebuilt_voices
+from jarvis.brain import (
+    GeminiLiveEngine,
+    SessionManager,
+    format_voices_table,
+    list_prebuilt_voices,
+)
+from jarvis.cli import (
+    build_control_global_parent,
+    register_control_subparsers,
+    run_cli_command,
+    run_cli_shell,
+)
 from jarvis.config import configure_logging, get_logger, load_settings
 from jarvis.config.settings import JarvisSettings, describe_gemini_key_source
 from jarvis.core import EventBus, SystemStartedEvent
+from jarvis.core.events import AssistantState
 from jarvis.core.live_cli import LiveVoiceCLI
-from jarvis.gui import run_gui_app
+from jarvis.onboarding import ensure_orb_icon
+from jarvis.tools.builtin.files_clipboard import WindowsClipboardBackend
+from jarvis.tray import Win32TrayDaemon
+from jarvis.web import launch_control_panel_window
 
 
 @dataclass(frozen=True)
@@ -311,7 +328,49 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--gui",
         action="store_true",
-        help="Launch futuristic PySide6 Floating Orb & Arc-Reactor HUD desktop app.",
+        help="Launch JARVIS Chamfered Telemetry HUD desktop app (Ctrl+Shift+J + System Tray).",
+    )
+    parser.add_argument(
+        "--cli",
+        action="store_true",
+        help="Launch plain-text interactive JARVIS CLI Control Panel shell.",
+    )
+    parser.add_argument(
+        "--attach",
+        action="store_true",
+        help="Attach --cli or a subcommand to a running --gui instance via runtime_session.json.",
+    )
+    parser.add_argument(
+        "--attach-url",
+        type=str,
+        default=None,
+        help="Explicit loopback URL (e.g. http://127.0.0.1:8765) for --attach mode.",
+    )
+    parser.add_argument(
+        "--token",
+        type=str,
+        default=None,
+        help="Explicit bearer/launch token for --attach mode.",
+    )
+    parser.add_argument(
+        "--serve-web",
+        action="store_true",
+        help="Also expose loopback HTTP/WS server when running standalone --cli.",
+    )
+    parser.add_argument(
+        "--mic",
+        action="store_true",
+        help="Enable live microphone capture and TTS playback in standalone --cli shell.",
+    )
+    parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Output machine-readable JSON instead of plain ASCII tables.",
+    )
+    parser.add_argument(
+        "--no-tray",
+        action="store_true",
+        help="Disable Windows system tray icon and Ctrl+Shift+J hotkey when running --gui.",
     )
     parser.add_argument(
         "--half-duplex",
@@ -403,6 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Start pinned in local OFFLINE_MODE (Ollama + local STT/TTS, zero cloud calls).",
     )
+    subparsers = parser.add_subparsers(dest="command", metavar="COMMAND")
+    register_control_subparsers(subparsers, parents=[build_control_global_parent()])
     return parser
 
 
@@ -419,6 +480,131 @@ def _apply_live_overrides(cfg: JarvisSettings, args: argparse.Namespace) -> None
         cfg.brain.enable_google_search = True
     if args.incognito:
         cfg.memory.incognito_default = True
+
+
+async def run_gui_hud(
+    *,
+    settings: JarvisSettings,
+    half_duplex: bool = False,
+    text_only: bool = False,
+    start_sleeping: bool | None = None,
+    start_offline: bool = False,
+    enable_vision: bool = False,
+    echo_guard_mode: EchoGuardMode | None = None,
+    no_tray: bool = False,
+    session_manager: SessionManager | None = None,
+    window_launcher: Callable[[str], str] | None = None,
+    tray_daemon: Win32TrayDaemon | None = None,
+    stop_event: asyncio.Event | None = None,
+) -> int:
+    """Run JARVIS SessionManager + Chamfered Telemetry HUD app window + Win32 Tray."""
+    if echo_guard_mode is not None:
+        settings.audio.echo_guard_mode = echo_guard_mode
+    elif half_duplex:
+        settings.audio.echo_guard_mode = "half_duplex"
+    settings.web.enabled = True
+
+    if session_manager is None:
+        bus = EventBus()
+        engine = GeminiLiveEngine(settings, event_bus=bus)
+        capture = AudioCapture(settings.audio, event_bus=bus)
+        playback = AudioPlayback(settings.audio, event_bus=bus)
+        mgr = SessionManager(
+            settings=settings,
+            event_bus=bus,
+            engine=engine,
+            capture=capture,
+            playback=playback,
+            text_only=text_only,
+            start_offline=start_offline,
+            enable_web_panel=True,
+        )
+    else:
+        mgr = session_manager
+
+    shutdown_event = stop_event or asyncio.Event()
+    loop = asyncio.get_running_loop()
+    launcher = window_launcher or launch_control_panel_window
+    tray: Win32TrayDaemon | None = None
+
+    await mgr.start(start_sleeping=start_sleeping)
+    try:
+        if enable_vision:
+            await mgr.vision_controller.enable(reason="cli_startup")
+
+        server = mgr.web_server
+        launch_url = server.launch_url if server is not None else ""
+
+        def _safe_call(cb: Callable[..., object], *call_args: object) -> None:
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(lambda: cb(*call_args))
+
+        def _schedule_coro(coro_factory: Callable[[], object]) -> None:
+            def _spawn() -> None:
+                asyncio.create_task(coro_factory())  # type: ignore[arg-type]
+
+            with contextlib.suppress(RuntimeError):
+                loop.call_soon_threadsafe(_spawn)
+
+        async def _toggle_sleep() -> None:
+            if mgr.state == AssistantState.SLEEPING:
+                await mgr.wake_up(reason="tray_toggle")
+            else:
+                await mgr.go_to_sleep(reason="tray_toggle")
+
+        async def _toggle_vision() -> None:
+            if mgr.vision_controller.enabled:
+                await mgr.vision_controller.disable(reason="tray_toggle")
+            else:
+                await mgr.vision_controller.enable(reason="tray_toggle")
+
+        def _toggle_mute() -> None:
+            mgr.muted = not mgr.muted
+
+        def _copy_url() -> None:
+            if launch_url:
+                with contextlib.suppress(Exception):
+                    WindowsClipboardBackend().write_text(launch_url)
+
+        if tray_daemon is not None:
+            tray = tray_daemon
+            tray.start()
+        elif os.name == "nt" and not no_tray:
+            tray = Win32TrayDaemon(
+                icon_path=ensure_orb_icon(settings.data_path / "jarvis_orb.ico"),
+                hotkey=settings.gui.hotkey,
+                on_open_panel=lambda: launch_url and _safe_call(launcher, launch_url),
+                on_open_browser=lambda: launch_url and _safe_call(webbrowser.open, launch_url),
+                on_copy_url=lambda: _safe_call(_copy_url),
+                on_toggle_sleep=lambda: _schedule_coro(_toggle_sleep),
+                on_toggle_mute=lambda: _safe_call(_toggle_mute),
+                on_toggle_vision=lambda: _schedule_coro(_toggle_vision),
+                on_quit=lambda: _safe_call(shutdown_event.set),
+            )
+            tray.start()
+
+        if launch_url:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(launcher, launch_url)
+
+        if sys.stdout is not None and server is not None:
+            with contextlib.suppress(Exception):
+                print(f"JARVIS Telemetry HUD : {server.base_url}")
+                print(f"Launch URL           : {launch_url}")
+                tray_label = (
+                    f"{settings.gui.hotkey} + System Tray active"
+                    if tray is not None
+                    else "Tray disabled (--no-tray)"
+                )
+                print(f"Controls             : {tray_label}")
+                sys.stdout.flush()
+
+        await shutdown_event.wait()
+        return 0
+    finally:
+        if tray is not None:
+            tray.stop()
+        await mgr.stop()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -455,23 +641,68 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_voices_table(voices))
         return 0
 
+    if args.cli:
+        cfg = load_settings()
+        _apply_live_overrides(cfg, args)
+        configure_logging(cfg.logs_path, level=cfg.effective_log_level, console=False)
+        echo_mode = args.echo_guard or ("full_duplex" if args.headphones else None)
+        try:
+            return asyncio.run(
+                run_cli_shell(
+                    settings=cfg,
+                    attach=getattr(args, "attach", False),
+                    attach_url=getattr(args, "attach_url", None),
+                    token=getattr(args, "token", None),
+                    serve_web=getattr(args, "serve_web", False),
+                    voice=args.mic and not args.text_only,
+                    json_mode=getattr(args, "json", False),
+                    half_duplex=args.half_duplex,
+                    start_sleeping=True if getattr(args, "start_sleeping", False) else None,
+                    start_offline=getattr(args, "offline", False),
+                    enable_vision=args.vision,
+                    echo_guard_mode=echo_mode,
+                )
+            )
+        except KeyboardInterrupt:
+            return 0
+        except RuntimeError as exc:
+            print(f"JARVIS CLI error: {exc}", file=sys.stderr)
+            return 1
+
+    if getattr(args, "command", None):
+        cfg = load_settings()
+        _apply_live_overrides(cfg, args)
+        configure_logging(cfg.logs_path, level=cfg.effective_log_level, console=False)
+        try:
+            return asyncio.run(run_cli_command(settings=cfg, args=args))
+        except KeyboardInterrupt:
+            return 1
+        except RuntimeError as exc:
+            print(f"JARVIS CLI error: {exc}", file=sys.stderr)
+            return 1
+
     if args.gui:
         cfg = load_settings()
         _apply_live_overrides(cfg, args)
         configure_logging(cfg.logs_path, level=cfg.effective_log_level, console=False)
         echo_mode = args.echo_guard or ("full_duplex" if args.headphones else None)
         try:
-            return run_gui_app(
-                settings=cfg,
-                half_duplex=args.half_duplex,
-                text_only=args.text_only,
-                start_sleeping=True if args.start_sleeping else None,
-                start_offline=args.offline,
-                enable_vision=args.vision,
-                echo_guard_mode=echo_mode,
+            return asyncio.run(
+                run_gui_hud(
+                    settings=cfg,
+                    half_duplex=args.half_duplex,
+                    text_only=args.text_only,
+                    start_sleeping=True if args.start_sleeping else None,
+                    start_offline=args.offline,
+                    enable_vision=args.vision,
+                    echo_guard_mode=echo_mode,
+                    no_tray=args.no_tray,
+                )
             )
         except KeyboardInterrupt:
-            print("\nJARVIS GUI stopped.")
+            if sys.stdout is not None:
+                with contextlib.suppress(Exception):
+                    print("\nJARVIS HUD stopped.")
             return 0
 
     if args.live_cli:

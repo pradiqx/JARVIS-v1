@@ -135,6 +135,7 @@ class ToolResultEvent(BaseEvent):
     tool_name: str
     success: bool
     summary: str
+    data: dict[str, Any] = Field(default_factory=dict)
 
 
 class MemoryUpdatedEvent(BaseEvent):

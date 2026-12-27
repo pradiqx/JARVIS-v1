@@ -103,6 +103,29 @@ class LiveVoiceCLI:
         self._cmd_queue: asyncio.Queue[str] | None = None
         self._subscriptions: list[Subscription] = []
         self._active_stream_speaker: str | None = None
+        self._cli_client: object | None = None
+        self._cli_dispatcher: object | None = None
+
+    async def _ensure_control_dispatcher(self) -> object:
+        """Lazily attach an in-process ControlClient + CliControlDispatcher for all domains."""
+        if self._cli_dispatcher is not None:
+            return self._cli_dispatcher
+        from jarvis.cli.client import ControlClient
+        from jarvis.cli.dispatcher import CliControlDispatcher
+        from jarvis.web.server import WebControlServer
+
+        srv = self._manager.web_server or WebControlServer(self._manager, record_runtime_file=False)
+        client = ControlClient(
+            mode="standalone",
+            web_server=srv,
+            serve_web=False,
+            enable_telemetry_loop=False,
+        )
+        await client.open()
+        dispatcher = CliControlDispatcher(client, printer=self._printer)
+        self._cli_client = client
+        self._cli_dispatcher = dispatcher
+        return dispatcher
 
     @property
     def session_manager(self) -> SessionManager:
@@ -478,18 +501,32 @@ class LiveVoiceCLI:
             return
         if cmd == "/help":
             self._printer(
-                "Commands: /tools, /plugins [list|enable|disable|reload|tier], "
+                "Commands: /status, /session, /pc, /files, /browser, /gmail, /calendar, "
+                "/drive, /tasks, /tool, /security, /audit, /settings, /secrets, /tools, "
+                "/plugins [list|enable|disable|reload|tier], "
                 "/mcp [list|add|enable|disable|reconnect|remove|tier], "
                 "/gallery [list|enable|disable|install], /rest [list|toggle|remove], "
-                "/workflows [list|templates|install|enable|disable|run|remove|history], /browser, "
-                "/audit, /alerts, /notes, /dismiss [id], "
+                "/workflows [list|templates|install|enable|disable|run|remove|history], "
+                "/alerts, /notes, /dismiss [id], "
                 "/memory [query], /incognito [on|off], /forget <query>, /consolidate, "
                 "/vision [on [target]|off|snap [target]|target <name>], "
-                "/approve (y), /deny (n), /sleep, /wake, /offline, /online, "
+                "/rag, /logs, /approve (y), /deny (n), /sleep, /wake, /offline, /online, "
                 "/stop (or Enter while speaking), /lang <adaptive|english|tamil>, /voice <id>, "
                 "/thinking <minimal|low|medium|high>, /mute, /unmute, /halfduplex, "
-                "/flush, /quit"
+                "/flush, /quit\n"
+                "Tip: Any full CLI control group also works with `/`, e.g. `/pc volume 40` "
+                "or `/gmail list --limit 5`."
             )
+            return
+
+        from jarvis.cli.dispatcher import CliControlDispatcher
+        from jarvis.cli.parser import CONTROL_GROUPS
+
+        bare_cmd = cmd[1:] if cmd.startswith("/") else ""
+        if bare_cmd in CONTROL_GROUPS or bare_cmd in {"tools", "confirmations"}:
+            disp = await self._ensure_control_dispatcher()
+            assert isinstance(disp, CliControlDispatcher)
+            await disp.dispatch_line(line)
             return
 
         await self._manager.send_text(line)
@@ -957,6 +994,11 @@ class LiveVoiceCLI:
                 with contextlib.suppress(asyncio.CancelledError):
                     await cmd_task
             await self._manager.stop()
+            if self._cli_client is not None:
+                with contextlib.suppress(Exception):
+                    await self._cli_client.close()  # type: ignore[attr-defined]
+                self._cli_client = None
+                self._cli_dispatcher = None
             for sub in self._subscriptions:
                 sub.unsubscribe()
             self._subscriptions.clear()

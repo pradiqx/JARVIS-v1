@@ -126,3 +126,61 @@ def test_save_user_settings_persists_non_secret_defaults_and_merges_on_load(
     assert reloaded.brain.thinking_level == "low"
     assert reloaded.audio.echo_guard_mode == "full_duplex"
     assert reloaded.vision.media_resolution == "high"
+
+
+def test_save_and_reload_all_15_sections(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import shutil
+
+    from jarvis.config import save_user_settings, user_settings_path
+
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    repo_root = Path(__file__).resolve().parents[2]
+    shutil.copy2(repo_root / "config" / "default_config.yaml", cfg_dir / "default_config.yaml")
+    shutil.copy2(repo_root / "config" / "security_policy.yaml", cfg_dir / "security_policy.yaml")
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+    settings = load_settings(ensure_dirs=True, anchor_caches=False)
+    settings.app.log_level = "WARNING"
+    settings.lifecycle.wake_phrases = ["hi jarvis", "wake"]
+    settings.tools.default_location = "Chennai, IN"
+    settings.tools.app_aliases["notes"] = "notepad.exe"
+    settings.offline.ollama_model = "llama3.2:3b"
+    settings.security.default_external_mcp_tier = "safe"
+    settings.security.confirmation_timeout_seconds = 45
+    settings.security.screen_vision_opt_in_required = False
+    settings.security.allowed_roots = [str(tmp_path)]
+    settings.security._custom_guardrails_dirty = True
+    settings.security.tool_tier_overrides["web_search"] = "confirm"
+
+    settings.onboarding.completed = True
+    settings.web.theme = "blue"
+    settings.web.sidebar_collapsed = True
+    settings.web.safety_preset = "strict"
+
+    saved_path = save_user_settings(settings)
+    assert saved_path == user_settings_path(settings)
+
+    reloaded = load_settings(ensure_dirs=False, anchor_caches=False)
+    assert reloaded.app.log_level == "WARNING"
+    assert reloaded.lifecycle.wake_phrases == ["hi jarvis", "wake"]
+    assert reloaded.tools.default_location == "Chennai, IN"
+    assert reloaded.tools.app_aliases["notes"] == "notepad.exe"
+    assert reloaded.offline.ollama_model == "llama3.2:3b"
+    assert reloaded.security.default_external_mcp_tier == "safe"
+    assert reloaded.security.confirmation_timeout_seconds == 45
+    assert reloaded.security.screen_vision_opt_in_required is False
+    assert str(tmp_path) in reloaded.security.allowed_roots[0]
+    assert reloaded.security.tool_tier_overrides["web_search"] == "confirm"
+    assert reloaded.onboarding.completed is True
+    assert reloaded.web.theme == "blue"
+    assert reloaded.web.sidebar_collapsed is True
+    assert reloaded.web.safety_preset == "strict"
+
+    # Legacy theme aliases normalize safely onto 'cyan'
+    settings.web.theme = "obsidian"  # type: ignore[assignment]
+    from jarvis.config import WebPanelConfig
+
+    assert WebPanelConfig(theme="obsidian").theme == "cyan"  # type: ignore[arg-type]

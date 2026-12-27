@@ -205,8 +205,16 @@ class ConnectorLifecycleManager:
 
             if preset.kind == "native":
                 is_enabled = preset.id in enabled_set
-                oauth_connected = self._oauth.is_connected() if preset.supports_oauth else False
-                configured = oauth_connected if preset.supports_oauth else (len(missing) == 0)
+                auth_status = self._oauth.get_auth_status() if preset.supports_oauth else {}
+                oauth_connected = bool(auth_status.get("oauth_connected", False))
+                configured = (
+                    bool(
+                        auth_status.get("oauth_connected")
+                        or auth_status.get("app_password_configured")
+                    )
+                    if preset.supports_oauth
+                    else (len(missing) == 0)
+                )
                 active_tools = list(self._gallery_tools.get(preset.id, ()))
                 rows.append(
                     {
@@ -222,6 +230,7 @@ class ConnectorLifecycleManager:
                         "secret_fields": field_entries,
                         "supports_oauth": preset.supports_oauth,
                         "oauth_connected": oauth_connected,
+                        "auth_status": auth_status,
                         "tools": active_tools or list(preset.tool_names),
                         "tool_count": len(active_tools) if is_enabled else 0,
                         "mcp_server_id": "",
@@ -284,7 +293,7 @@ class ConnectorLifecycleManager:
                 if field is not None and not field.is_secret:
                     if val:
                         preset_opts[key] = val
-                        if key in {"GOOGLE_OAUTH_CLIENT_ID", "TELEGRAM_CHAT_ID"}:
+                        if key in {"GOOGLE_OAUTH_CLIENT_ID", "TELEGRAM_CHAT_ID", "GMAIL_ADDRESS"}:
                             self._secrets.set_secret(key, val)
                     else:
                         preset_opts.pop(key, None)
@@ -366,6 +375,19 @@ class ConnectorLifecycleManager:
         await self.toggle_gallery_preset("google_workspace", True)
         await self._emit_updated("oauth", "google_workspace", None)
         return res
+
+    async def disconnect_google_workspace(self) -> dict[str, Any]:
+        """Revoke local Google OAuth & App Password credentials and refresh tools."""
+        self._oauth.disconnect_all()
+        gallery_settings = dict(self._state.gallery_settings)
+        opts = dict(gallery_settings.get("google_workspace") or {})
+        opts.pop("GMAIL_ADDRESS", None)
+        gallery_settings["google_workspace"] = opts
+        self._state = self._state.model_copy(update={"gallery_settings": gallery_settings})
+        self._state_store.save(self._state)
+        row = await self.toggle_gallery_preset("google_workspace", False)
+        await self._emit_updated("disable", "google_workspace", None)
+        return {**row, "disconnected": True}
 
     async def install_mcp_preset(
         self,

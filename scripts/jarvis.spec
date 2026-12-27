@@ -17,7 +17,7 @@ src_root = project_root / "src"
 
 datas = [
     (str(project_root / "config" / "*.yaml"), "config"),
-    (str(src_root / "jarvis" / "gui" / "qml" / "*.qml"), "jarvis/gui/qml"),
+    (str(src_root / "jarvis" / "web" / "static"), "jarvis/web/static"),
 ]
 datas += collect_data_files("openwakeword")
 
@@ -31,8 +31,13 @@ a = Analysis(
     datas=datas,
     hiddenimports=[
         "jarvis.main",
+        "jarvis.cli",
+        "jarvis.web",
+        "jarvis.tray",
         "jarvis.rag",
         "jarvis.onboarding",
+        "uvicorn",
+        "starlette",
         "pypdf",
         "pycaw",
         "comtypes",

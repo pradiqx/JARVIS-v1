@@ -7,7 +7,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -212,4 +212,109 @@ class AuditLogger:
             "allowed": allowed,
             "denied": denied,
             "other": max(0, total - allowed - denied),
+        }
+
+    def telemetry_series(self, days: int = 14) -> dict[str, Any]:
+        """Compute real 14-day risk-tier series, 24h approval decisions, and top tools."""
+        safe_days = max(1, min(30, int(days)))
+        now_local = datetime.now().astimezone()
+        today_date = now_local.date()
+        start_date = today_date - timedelta(days=safe_days - 1)
+
+        day_map: dict[str, dict[str, Any]] = {}
+        for offset in range(safe_days):
+            d = start_date + timedelta(days=offset)
+            iso = d.isoformat()
+            day_map[iso] = {
+                "date": iso,
+                "label": d.strftime("%b %d").upper(),
+                "safe": 0,
+                "confirm": 0,
+                "restricted": 0,
+                "denied": 0,
+                "total": 0,
+            }
+
+        hourly = [{"hour": f"{h:02d}", "allowed": 0, "denied": 0} for h in range(24)]
+        cutoff_24h = now_local - timedelta(hours=24)
+        tool_stats: dict[str, dict[str, Any]] = {}
+
+        cutoff_iso = (datetime.now(UTC) - timedelta(days=safe_days + 1)).isoformat()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT timestamp, tool_name, risk_tier, decision, duration_ms
+                FROM audit_log
+                WHERE timestamp >= ?
+                ORDER BY id DESC
+                """,
+                (cutoff_iso,),
+            ).fetchall()
+
+        for ts_raw, tool_name, risk_tier, decision, duration_ms in rows:
+            tier_l = str(risk_tier or "safe").lower()
+            dec_l = str(decision or "").lower()
+            is_denied = dec_l.startswith("denied")
+
+            # Aggregate per-tool stats cleanly
+            rec = tool_stats.setdefault(
+                str(tool_name),
+                {
+                    "tool_name": str(tool_name),
+                    "count": 0,
+                    "denied_count": 0,
+                    "total_ms": 0.0,
+                    "risk_tier": tier_l,
+                },
+            )
+            rec["count"] += 1
+            if is_denied:
+                rec["denied_count"] += 1
+            rec["total_ms"] += float(duration_ms or 0.0)
+
+            try:
+                parsed = datetime.fromisoformat(str(ts_raw))
+                if parsed.tzinfo is None:
+                    parsed = parsed.replace(tzinfo=UTC)
+                local_dt = parsed.astimezone(now_local.tzinfo)
+            except Exception:
+                continue
+
+            day_bucket = day_map.get(local_dt.date().isoformat())
+            if day_bucket is not None:
+                day_bucket["total"] += 1
+                if is_denied:
+                    day_bucket["denied"] += 1
+                elif tier_l == "restricted":
+                    day_bucket["restricted"] += 1
+                elif tier_l == "confirm":
+                    day_bucket["confirm"] += 1
+                else:
+                    day_bucket["safe"] += 1
+
+            if local_dt >= cutoff_24h:
+                h_slot = hourly[local_dt.hour]
+                if is_denied:
+                    h_slot["denied"] += 1
+                elif dec_l == "allowed":
+                    h_slot["allowed"] += 1
+
+        top_tools = sorted(
+            (
+                {
+                    "tool_name": v["tool_name"],
+                    "count": v["count"],
+                    "denied_count": v["denied_count"],
+                    "avg_duration_ms": round(v["total_ms"] / max(1, v["count"]), 1),
+                    "risk_tier": v["risk_tier"],
+                }
+                for v in tool_stats.values()
+            ),
+            key=lambda x: (-int(x["count"]), str(x["tool_name"])),
+        )[:15]
+
+        return {
+            "daily_14d": list(day_map.values()),
+            "hourly_24h": hourly,
+            "top_tools": top_tools,
         }

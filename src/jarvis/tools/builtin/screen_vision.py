@@ -368,6 +368,8 @@ class ScreenVisionController:
         self._frames_skipped_static = 0
         self._frames_skipped_sensitive = 0
         self._last_error: str | None = None
+        self._last_preview_jpeg: bytes | None = None
+        self._last_preview_meta: dict[str, Any] = {}
         self._capture_lock = asyncio.Lock()
 
     def set_frame_sender(self, sender: FrameSender | None) -> None:
@@ -388,6 +390,11 @@ class ScreenVisionController:
     def target(self) -> str:
         """Active capture target string."""
         return self._target
+
+    @property
+    def last_preview(self) -> tuple[bytes | None, dict[str, Any]]:
+        """Return cached `(jpeg_bytes, meta)` from the most recent captured frame."""
+        return self._last_preview_jpeg, dict(self._last_preview_meta)
 
     @property
     def stats(self) -> dict[str, Any]:
@@ -440,6 +447,8 @@ class ScreenVisionController:
         self._streaming_active = False
         self._last_thumb = None
         self._last_sent_ts = 0.0
+        self._last_preview_jpeg = None
+        self._last_preview_meta = {}
         if was_enabled:
             await self._bus.publish(
                 ScreenVisionStatusEvent(
@@ -542,6 +551,12 @@ class ScreenVisionController:
             self._last_thumb = curr_thumb
             self._last_sent_ts = now
             self._last_error = None
+            self._last_preview_jpeg = jpeg_bytes
+            self._last_preview_meta = {
+                "target": raw.target_label,
+                "width": out_w,
+                "height": out_h,
+            }
             return CaptureOutcome(
                 status="captured",
                 jpeg_bytes=jpeg_bytes,
@@ -550,6 +565,10 @@ class ScreenVisionController:
                 diff_ratio=diff,
                 target=raw.target_label,
             )
+
+    async def capture_preview_now(self, target_override: str | None = None) -> CaptureOutcome:
+        """Capture and cache a fresh screen preview frame on demand."""
+        return await self.capture_and_prepare(target_override=target_override, force=True)
 
     async def capture_and_send(
         self,

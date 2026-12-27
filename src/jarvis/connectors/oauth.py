@@ -27,10 +27,13 @@ GOOGLE_AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
 
 DEFAULT_GOOGLE_SCOPES: tuple[str, ...] = (
-    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/gmail.modify",
+    "https://www.googleapis.com/auth/gmail.compose",
     "https://www.googleapis.com/auth/gmail.send",
-    "https://www.googleapis.com/auth/calendar.readonly",
     "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/contacts.readonly",
+    "https://www.googleapis.com/auth/tasks",
 )
 
 
@@ -72,10 +75,51 @@ class GoogleOAuthManager:
     def has_client_id(self) -> bool:
         return bool(self._get_val("GOOGLE_OAUTH_CLIENT_ID"))
 
+    def get_gmail_address(self) -> str | None:
+        addr = self._get_val("GMAIL_ADDRESS")
+        return addr.strip() if addr and addr.strip() else None
+
+    def get_app_password(self) -> str | None:
+        raw = self._get_val("GMAIL_APP_PASSWORD")
+        if not raw:
+            return None
+        cleaned = "".join(raw.split())
+        return cleaned or None
+
+    def has_app_password(self) -> bool:
+        """Return True when both GMAIL_ADDRESS and GMAIL_APP_PASSWORD are stored."""
+        return bool(self.get_gmail_address() and self.get_app_password())
+
+    def get_auth_status(self) -> dict[str, Any]:
+        """Return safe connectivity flags without exposing tokens or secrets."""
+        oauth_ok = self.is_connected()
+        app_pw_ok = self.has_app_password()
+        active_mode = "oauth" if oauth_ok else ("app_password" if app_pw_ok else "disconnected")
+        return {
+            "oauth_connected": oauth_ok,
+            "has_client_id": self.has_client_id(),
+            "has_refresh_token": bool(self._get_val("GOOGLE_REFRESH_TOKEN")),
+            "app_password_configured": app_pw_ok,
+            "gmail_address": self.get_gmail_address() or "",
+            "active_mode": active_mode,
+            "calendar_ready": oauth_ok,
+            "drive_ready": oauth_ok,
+        }
+
     def revoke_local_tokens(self) -> None:
         """Clear local Google OAuth tokens without deleting client credentials."""
         for key in ("GOOGLE_ACCESS_TOKEN", "GOOGLE_REFRESH_TOKEN", "GOOGLE_TOKEN_EXPIRY"):
             self._store.delete_secret(key)
+
+    def clear_app_password(self) -> None:
+        """Clear stored Gmail App Password credentials from DPAPI storage."""
+        for key in ("GMAIL_ADDRESS", "GMAIL_APP_PASSWORD"):
+            self._store.delete_secret(key)
+
+    def disconnect_all(self) -> None:
+        """Disconnect both Google OAuth tokens and Gmail App Password credentials."""
+        self.revoke_local_tokens()
+        self.clear_app_password()
 
     async def start_pkce_flow(
         self,

@@ -72,6 +72,37 @@ class SecurityPolicyEngine:
         """Return set of tool names disabled by user PC control policy."""
         return {name for name, tier in self._tool_tier_overrides.items() if tier == "disabled"}
 
+    def get_guardrails(self) -> dict[str, Any]:
+        """Return current PathGuard roots, blocked paths, and shell denylist patterns."""
+        return {
+            "allowed_roots": list(self._policy.allowed_roots),
+            "blocked_paths": list(self._policy.blocked_paths),
+            "blocked_shell_patterns": list(self._policy.blocked_shell_patterns),
+        }
+
+    def update_guardrails(
+        self,
+        *,
+        allowed_roots: Sequence[str] | None = None,
+        blocked_paths: Sequence[str] | None = None,
+        blocked_shell_patterns: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Live-update PathGuard paths and shell denylist patterns without restarting."""
+        if allowed_roots is not None:
+            self._policy.allowed_roots = [str(r).strip() for r in allowed_roots if str(r).strip()]
+        if blocked_paths is not None:
+            self._policy.blocked_paths = [str(b).strip() for b in blocked_paths if str(b).strip()]
+        if blocked_shell_patterns is not None:
+            self._policy.blocked_shell_patterns = [
+                str(p).strip() for p in blocked_shell_patterns if str(p).strip()
+            ]
+            self._blocked_shell_patterns = [
+                " ".join(pat.lower().split()) for pat in self._policy.blocked_shell_patterns
+            ]
+        self._policy._custom_guardrails_dirty = True
+        self._path_guard.reload(self._policy)
+        return self.get_guardrails()
+
     def set_opt_in(self, key: str, enabled: bool) -> None:
         """Enable or disable a restricted opt-in capability (e.g. 'screen_vision')."""
         self._opt_ins[key] = enabled
@@ -116,7 +147,7 @@ class SecurityPolicyEngine:
                 continue
             val = arguments[key]
             items = val if isinstance(val, (list, tuple)) else [val]
-            path_candidates.extend(str(item) for item in items)
+            path_candidates.extend(str(item) for item in items if str(item).strip())
         path_candidates.extend(str(item) for item in extra_paths if str(item).strip())
 
         for candidate in path_candidates:
