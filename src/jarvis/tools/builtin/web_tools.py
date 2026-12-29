@@ -179,7 +179,8 @@ async def _verify_resolved_public_host(url: str, resolver: HostResolver) -> str 
     if syntax_err is not None:
         return syntax_err
     parsed = urlparse(url)
-    assert parsed.hostname is not None
+    if parsed.hostname is None:
+        return "URL must include a hostname."
     port = parsed.port or (443 if parsed.scheme.lower() == "https" else 80)
     try:
         ips = await resolver(parsed.hostname, port)
@@ -399,7 +400,8 @@ class FetchWebpageTool(BaseTool):
                 else:
                     return ToolResult(success=False, error="Too many HTTP redirects.")
 
-                assert response is not None
+                if response is None:
+                    raise RuntimeError("No HTTP response received after redirect resolution.")
                 response.raise_for_status()
                 content_bytes = response.content[: _MAX_WEBPAGE_BYTES + 1]
                 if len(content_bytes) > _MAX_WEBPAGE_BYTES:

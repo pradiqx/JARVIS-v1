@@ -22,6 +22,11 @@ data/
 *.db-wal
 *.db-shm
 *.log
+*.tmp
+*.bak
+*.old
+archive/
+quarantine/
 
 # Frontend Node dependencies (static assets pre-built to src/jarvis/web/static)
 frontend/node_modules/

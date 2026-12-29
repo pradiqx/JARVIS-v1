@@ -121,8 +121,8 @@ def encode_resized_jpeg(
     image = Image.frombytes("RGB", (width, height), rgb_bytes)
     scale = min(1.0, max_width / float(width), max_height / float(height))
     if scale < 1.0:
-        out_w = max(1, int(round(width * scale)))
-        out_h = max(1, int(round(height * scale)))
+        out_w = max(1, round(width * scale))
+        out_h = max(1, round(height * scale))
         image = image.resize((out_w, out_h), Image.Resampling.LANCZOS)
     else:
         out_w, out_h = width, height

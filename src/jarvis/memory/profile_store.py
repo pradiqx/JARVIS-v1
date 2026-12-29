@@ -139,7 +139,7 @@ class ProfileStore:
                 """
                 SELECT id, category, fact_value, confidence, source, created_at_utc
                 FROM user_profile
-                WHERE fact_key = ?
+                WHERE fact_key = ? COLLATE NOCASE
                 """,
                 (clean_key,),
             ).fetchone()
@@ -239,7 +239,7 @@ class ProfileStore:
                 SELECT id, category, fact_key, fact_value, confidence, source,
                        created_at_utc, updated_at_utc
                 FROM user_profile
-                WHERE fact_key = ?
+                WHERE fact_key = ? COLLATE NOCASE
                 """,
                 (clean_key,),
             ).fetchone()
@@ -247,24 +247,31 @@ class ProfileStore:
 
     def list_facts(self, *, category: str | None = None, limit: int = 50) -> list[ProfileFact]:
         """List stored profile facts ordered newest-updated first."""
-        params: list[Any] = []
-        where = ""
-        if category:
-            where = "WHERE category = ?"
-            params.append(category.strip().lower())
-        params.append(max(1, limit))
+        capped = max(1, limit)
         with self._db.connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT id, category, fact_key, fact_value, confidence, source,
-                       created_at_utc, updated_at_utc
-                FROM user_profile
-                {where}
-                ORDER BY updated_at_utc DESC, id DESC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            if category:
+                rows = conn.execute(
+                    """
+                    SELECT id, category, fact_key, fact_value, confidence, source,
+                           created_at_utc, updated_at_utc
+                    FROM user_profile
+                    WHERE category = ?
+                    ORDER BY updated_at_utc DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (category.strip().lower(), capped),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, category, fact_key, fact_value, confidence, source,
+                           created_at_utc, updated_at_utc
+                    FROM user_profile
+                    ORDER BY updated_at_utc DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (capped,),
+                ).fetchall()
         return [_row_to_fact(row) for row in rows]
 
     def delete_by_id(self, fact_id: int) -> bool:
@@ -279,25 +286,34 @@ class ProfileStore:
 
     def list_history(self, *, key: str | None = None, limit: int = 30) -> list[ProfileHistoryEntry]:
         """Return recent profile revision entries, optionally filtered by key."""
-        params: list[Any] = []
-        where = ""
-        if key and key.strip():
-            where = "WHERE fact_key = ? COLLATE NOCASE"
-            params.append(" ".join(key.split()).strip())
-        params.append(max(1, limit))
+        capped = max(1, limit)
+        clean_key = " ".join(key.split()).strip() if key else ""
         with self._db.connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT id, fact_id, category, fact_key, old_value, new_value,
-                       old_confidence, new_confidence, old_source, new_source,
-                       changed_at_utc
-                FROM profile_history
-                {where}
-                ORDER BY id DESC
-                LIMIT ?
-                """,
-                params,
-            ).fetchall()
+            if clean_key:
+                rows = conn.execute(
+                    """
+                    SELECT id, fact_id, category, fact_key, old_value, new_value,
+                           old_confidence, new_confidence, old_source, new_source,
+                           changed_at_utc
+                    FROM profile_history
+                    WHERE fact_key = ? COLLATE NOCASE
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (clean_key, capped),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, fact_id, category, fact_key, old_value, new_value,
+                           old_confidence, new_confidence, old_source, new_source,
+                           changed_at_utc
+                    FROM profile_history
+                    ORDER BY id DESC
+                    LIMIT ?
+                    """,
+                    (capped,),
+                ).fetchall()
         return [_row_to_history(row) for row in rows]
 
     def revert_history(self, history_id: int) -> ProfileFact | None:

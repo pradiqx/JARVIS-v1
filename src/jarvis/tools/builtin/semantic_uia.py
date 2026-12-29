@@ -659,7 +659,7 @@ class WindowsSemanticUIABackend:
                 return "uia_collapse", None
             return self._fallback_click(node, hwnd, clicks=1), None
 
-        # action == "set_text"
+        # Fallback value/keyboard entry for set_text action
         payload = text or ""
         if not press_enter:
             val_pat = self._try_pattern(elem, uia.UIA_ValuePatternId, uia.IUIAutomationValuePattern)

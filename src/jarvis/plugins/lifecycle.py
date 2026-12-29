@@ -529,7 +529,8 @@ class PluginLifecycleManager:
         entry: PluginStateEntry,
         tools: list[PluginBoundTool],
     ) -> PluginRecord:
-        assert manifest_item.manifest is not None
+        if manifest_item.manifest is None:
+            raise RuntimeError(f"Plugin '{manifest_item.plugin_id}' has no parsed manifest.")
         manifest = manifest_item.manifest
         effective = resolve_effective_tier(
             manifest.requested_tier,

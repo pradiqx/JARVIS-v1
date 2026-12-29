@@ -62,9 +62,9 @@ class AudioPlayback:
 
     def _build_ring_buffer(self, sample_rate: int) -> PCMByteRingBuffer:
         bytes_per_sec = sample_rate * 2
-        capacity = max(4096, int(round(self._config.playback_buffer_seconds * bytes_per_sec)))
-        prebuffer = int(round((self._config.prebuffer_ms / 1000.0) * bytes_per_sec))
-        fade_out = int(round((self._config.fade_out_ms / 1000.0) * bytes_per_sec))
+        capacity = max(4096, round(self._config.playback_buffer_seconds * bytes_per_sec))
+        prebuffer = round((self._config.prebuffer_ms / 1000.0) * bytes_per_sec)
+        fade_out = round((self._config.fade_out_ms / 1000.0) * bytes_per_sec)
         return PCMByteRingBuffer(
             capacity_bytes=capacity,
             prebuffer_bytes=prebuffer,
@@ -123,7 +123,8 @@ class AudioPlayback:
             raise
 
     def _open_stream(self) -> None:
-        assert self._loop is not None
+        if self._loop is None:
+            raise RuntimeError("AudioPlayback stream loop is not initialized.")
         device, _fell_back = self._device_resolver(
             self._config.output_device,
             "output",

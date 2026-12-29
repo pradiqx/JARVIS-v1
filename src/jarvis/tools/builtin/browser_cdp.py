@@ -298,7 +298,7 @@ class CDPSessionClient:
                 if msg.get("id") != msg_id:
                     # Skip asynchronous CDP events until our command ID replies.
                     continue
-                if "error" in msg and msg["error"]:
+                if msg.get("error"):
                     err = msg["error"]
                     detail = err.get("message", str(err)) if isinstance(err, dict) else str(err)
                     raise RuntimeError(f"CDP {method} failed: {detail}")
@@ -512,7 +512,7 @@ class BrowserSessionManager:
             timeout_seconds=self._config.navigation_timeout_seconds,
         )
         self._process_launcher = process_launcher or (
-            lambda cmd: subprocess.Popen(
+            lambda cmd: subprocess.Popen(  # noqa: S603 - discovered Chromium binary + fixed flags
                 cmd,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
@@ -775,7 +775,8 @@ class BrowserSessionManager:
                     return {"action": "scroll", **pos}
 
                 if action == "press_key":
-                    assert key is not None
+                    if key is None:
+                        raise ValueError("Missing key for press_key.")
                     k_lower = key.strip().lower()
                     k_name, code, vk = _KEY_DEFINITIONS.get(
                         k_lower,
@@ -804,7 +805,8 @@ class BrowserSessionManager:
                     return {"action": "press_key", "key": k_name}
 
                 if action == "evaluate_read":
-                    assert expression is not None
+                    if expression is None:
+                        raise ValueError("Missing expression for evaluate_read.")
                     res = await self._cdp.send_on_ws(
                         ws,
                         "Runtime.evaluate",
@@ -823,7 +825,8 @@ class BrowserSessionManager:
                         ),
                     }
 
-                assert selector is not None
+                if selector is None:
+                    raise ValueError(f"Missing selector for '{action}'.")
                 sel_json = json.dumps(selector)
 
                 if action == "click":
@@ -875,7 +878,8 @@ class BrowserSessionManager:
                     return {"action": "click", "selector": selector}
 
                 if action == "type":
-                    assert text is not None
+                    if text is None:
+                        raise ValueError("Missing text for type action.")
                     prep_js = f"""(() => {{
                         const el = document.querySelector({sel_json});
                         if (!el) return {{found: false}};
@@ -1047,10 +1051,12 @@ class BrowserTabsTool(BaseTool):
                 tab = await self._backend.new_tab(args.url or "about:blank")
                 return ToolResult(success=True, data=tab)
             if args.action == "switch_tab":
-                assert args.target_id is not None
+                if args.target_id is None:
+                    raise ValueError("Missing target_id for switch_tab.")
                 tab = await self._backend.switch_tab(args.target_id.strip())
                 return ToolResult(success=True, data=tab)
-            assert args.target_id is not None
+            if args.target_id is None:
+                raise ValueError("Missing target_id for close_tab.")
             closed = await self._backend.close_tab(args.target_id.strip())
             return ToolResult(success=True, data=closed)
         except Exception as exc:

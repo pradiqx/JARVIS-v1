@@ -73,7 +73,7 @@ def list_audio_devices() -> list[AudioDeviceInfo]:
                 hostapi=hostapi_names.get(hostapi_idx, f"API-{hostapi_idx}"),
                 max_input_channels=int(dev.get("max_input_channels", 0)),
                 max_output_channels=int(dev.get("max_output_channels", 0)),
-                default_samplerate=int(round(float(dev.get("default_samplerate", 48000)))),
+                default_samplerate=round(float(dev.get("default_samplerate", 48000))),
                 is_default_input=(idx == default_in),
                 is_default_output=(idx == default_out),
             )
@@ -183,7 +183,14 @@ def negotiate_stream_format(
                     dtype="int16",
                 )
                 return rate, channels
-            except Exception:
+            except Exception as exc:
+                logger.debug(
+                    "audio_device_format_probe_failed",
+                    device=device.name,
+                    rate=rate,
+                    channels=channels,
+                    error=repr(exc),
+                )
                 continue
 
     return device.default_samplerate, max(1, min(preferred_channels, max_ch or 1))

@@ -163,8 +163,15 @@ class WorkflowEngine:
         self._running = False
         self._scheduler_task: asyncio.Task[None] | None = None
         self._monitor_task: asyncio.Task[None] | None = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._subscriptions: list[Subscription] = []
         self._lock = asyncio.Lock()
+
+    def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
+        task = asyncio.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
 
     @property
     def config_path(self) -> Any:
@@ -272,7 +279,8 @@ class WorkflowEngine:
             return None
         trig = wf.trigger
         if trig.type == "cron":
-            assert trig.cron_expr is not None
+            if trig.cron_expr is None:
+                raise ValueError(f"Cron workflow '{wf.id}' missing cron_expr.")
             cursor = self._run_store.get_cursor(wf.id)
             prev_next = _parse_iso(cursor.next_run_utc)
             if (
@@ -284,10 +292,12 @@ class WorkflowEngine:
                 return _to_utc_iso(prev_next)
             return _to_utc_iso(next_cron_fire(trig.cron_expr, now_local))
         if trig.type == "interval":
-            assert trig.interval_seconds is not None
+            if trig.interval_seconds is None:
+                raise ValueError(f"Interval workflow '{wf.id}' missing interval_seconds.")
             return _to_utc_iso(now_local + timedelta(seconds=int(trig.interval_seconds)))
         if trig.type == "one_shot":
-            assert trig.run_at_iso is not None
+            if trig.run_at_iso is None:
+                raise ValueError(f"One-shot workflow '{wf.id}' missing run_at_iso.")
             dt = _parse_iso(trig.run_at_iso)
             if dt is None:
                 return None
@@ -402,10 +412,12 @@ class WorkflowEngine:
                 runs.append(rec)
                 # Compute next fire time cleanly
                 if wf.trigger.type == "cron":
-                    assert wf.trigger.cron_expr is not None
+                    if wf.trigger.cron_expr is None:
+                        raise ValueError(f"Cron workflow '{wf.id}' missing cron_expr.")
                     next_utc = _to_utc_iso(next_cron_fire(wf.trigger.cron_expr, now))
                 elif wf.trigger.type == "interval":
-                    assert wf.trigger.interval_seconds is not None
+                    if wf.trigger.interval_seconds is None:
+                        raise ValueError(f"Interval workflow '{wf.id}' missing interval_seconds.")
                     next_utc = _to_utc_iso(
                         now + timedelta(seconds=int(wf.trigger.interval_seconds))
                     )
@@ -453,10 +465,14 @@ class WorkflowEngine:
                             event_payload={"scheduled_for": cursor.next_run_utc},
                         )
                         if wf.trigger.type == "cron":
-                            assert wf.trigger.cron_expr is not None
+                            if wf.trigger.cron_expr is None:
+                                raise ValueError(f"Cron workflow '{wf.id}' missing cron_expr.")
                             nxt: str | None = _to_utc_iso(next_cron_fire(wf.trigger.cron_expr, now))
                         elif wf.trigger.type == "interval":
-                            assert wf.trigger.interval_seconds is not None
+                            if wf.trigger.interval_seconds is None:
+                                raise ValueError(
+                                    f"Interval workflow '{wf.id}' missing interval_seconds."
+                                )
                             nxt = _to_utc_iso(
                                 now + timedelta(seconds=int(wf.trigger.interval_seconds))
                             )
@@ -506,7 +522,7 @@ class WorkflowEngine:
             target = (wf.trigger.state_target or "").strip().lower()
             if target and event.current.value.lower() != target:
                 continue
-            asyncio.create_task(
+            self._spawn_bg_task(
                 self._execute_workflow(
                     wf,
                     trigger_source="event:state_changed",
@@ -526,7 +542,7 @@ class WorkflowEngine:
                 continue
             if wf.trigger.event_kind != "reminder_triggered":
                 continue
-            asyncio.create_task(
+            self._spawn_bg_task(
                 self._execute_workflow(
                     wf,
                     trigger_source="event:reminder_triggered",
@@ -659,7 +675,8 @@ class WorkflowEngine:
         step: WorkflowStepSpec,
         context: dict[str, Any],
     ) -> tuple[bool, dict[str, Any], str, bool]:
-        assert step.tool_name is not None
+        if step.tool_name is None:
+            raise ValueError(f"Workflow '{wf.id}' tool step missing tool_name.")
         tool = self._registry.get(step.tool_name)
         if tool is None:
             msg = f"Workflow '{wf.id}' missing tool '{step.tool_name}'."
@@ -823,7 +840,7 @@ class WorkflowEngine:
             and self._settings.tools.enable_windows_toasts
             and (wf.quiet_hours_bypass or not in_quiet)
         ):
-            asyncio.create_task(asyncio.to_thread(self._toast_notifier, title, message))
+            self._spawn_bg_task(asyncio.to_thread(self._toast_notifier, title, message))
         if announce_voice:
             self._pending_announcements.append((f"{wf.name}: {message}", wf.quiet_hours_bypass))
 

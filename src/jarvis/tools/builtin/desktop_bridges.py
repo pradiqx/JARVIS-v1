@@ -9,6 +9,7 @@ import ctypes.wintypes
 import json
 import os
 import re
+import shutil
 import subprocess
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -18,7 +19,7 @@ from urllib.parse import unquote, urlparse
 
 from pydantic import BaseModel, Field
 
-from jarvis.config.settings import VisionConfig
+from jarvis.config.settings import VisionConfig, resolve_powershell_executable
 from jarvis.security.path_guard import _PROTECTED_DIRS, _PROTECTED_FILENAMES, _PROTECTED_SUFFIXES
 from jarvis.security.tiers import RiskTier
 from jarvis.tools.base import BaseTool, ToolResult, sanitize_untrusted_text
@@ -223,8 +224,12 @@ class WindowsExplorerBackend:
         resolved = path.resolve(strict=False)
         if not resolved.exists():
             raise FileNotFoundError(f"Path not found: {resolved}")
-        subprocess.Popen(
-            ["explorer.exe", f"/select,{resolved}"],
+        explorer_exe = (
+            shutil.which("explorer.exe")
+            or str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "explorer.exe")
+        )
+        subprocess.Popen(  # noqa: S603 - resolved explorer.exe path with shell=False
+            [explorer_exe, f"/select,{resolved}"],
             shell=False,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -281,7 +286,8 @@ class ExplorerBridgeTool(BaseTool):
                         "windows": [w.to_dict() for w in wins],
                     },
                 )
-            assert args.path is not None
+            if args.path is None:
+                raise ValueError("Missing 'path' for Explorer action.")
             raw_target = args.path.strip()
 
             def _run_path_action() -> Path:
@@ -379,13 +385,20 @@ class WindowsMediaBackend:
             "$cur = $mgr.GetCurrentSession(); "
         )
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", header + ps_body],
+        proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
+            [
+                resolve_powershell_executable(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                header + ps_body,
+            ],
             capture_output=True,
             text=True,
             timeout=self._timeout_seconds,
             creationflags=creationflags,
             check=False,
+            shell=False,
         )
         if proc.returncode != 0:
             return ""
@@ -668,8 +681,10 @@ class WindowsOfficeBackend:
                 with contextlib.suppress(Exception):
                     active_sheet = str(e_app.ActiveSheet.Name or "")
                 with contextlib.suppress(Exception):
-                    for idx in range(1, int(wb.Worksheets.Count) + 1):
-                        sheets.append(str(wb.Worksheets.Item(idx).Name))
+                    sheets.extend(
+                        str(wb.Worksheets.Item(idx).Name)
+                        for idx in range(1, int(wb.Worksheets.Count) + 1)
+                    )
                 with contextlib.suppress(Exception):
                     sel_addr = str(e_app.Selection.Address(False, False))
 
@@ -953,7 +968,8 @@ class OfficeBridgeTool(BaseTool):
                 st = await asyncio.to_thread(self._backend.get_status)
                 return ToolResult(success=True, data=st.to_dict())
             if args.action == "read":
-                assert args.app is not None
+                if args.app is None:
+                    raise ValueError("Missing 'app' for Office read action.")
                 data = await asyncio.to_thread(
                     self._backend.read_content,
                     app=args.app,
@@ -963,7 +979,8 @@ class OfficeBridgeTool(BaseTool):
                 )
                 return ToolResult(success=True, data=data)
             if args.action in {"append_text", "replace_selection"}:
-                assert args.text is not None
+                if args.text is None:
+                    raise ValueError(f"Missing 'text' for Office '{args.action}' action.")
                 data = await asyncio.to_thread(
                     self._backend.word_edit,
                     mode=args.action,
@@ -971,7 +988,8 @@ class OfficeBridgeTool(BaseTool):
                 )
                 return ToolResult(success=True, data=data)
             if args.action == "set_cell":
-                assert args.cell is not None and args.cell_value is not None
+                if args.cell is None or args.cell_value is None:
+                    raise ValueError("Missing 'cell' or 'cell_value' for Office set_cell action.")
                 data = await asyncio.to_thread(
                     self._backend.excel_set_cell,
                     cell=args.cell,
@@ -979,7 +997,8 @@ class OfficeBridgeTool(BaseTool):
                     sheet=args.sheet,
                 )
                 return ToolResult(success=True, data=data)
-            assert args.cell is not None and args.rows is not None
+            if args.cell is None or args.rows is None:
+                raise ValueError("Missing 'cell' or 'rows' for Office write_range action.")
             data = await asyncio.to_thread(
                 self._backend.excel_write_range,
                 start_cell=args.cell,

@@ -255,7 +255,7 @@ async def run_audio_smoke(
             async with AudioCapture(cfg.audio, event_bus=bus) as capture:
                 capture_hw = capture.hardware_format
                 capture_name = capture.device.name if capture.device else "unknown"
-                target_frames = max(1, int(round((seconds * 1000.0) / cfg.audio.chunk_ms)))
+                target_frames = max(1, round((seconds * 1000.0) / cfg.audio.chunk_ms))
                 for _ in range(target_frames):
                     frame = None
                     with contextlib.suppress(TimeoutError):
@@ -324,6 +324,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--live-cli",
         action="store_true",
         help="Start interactive gemini-4-live voice + text conversation CLI.",
+    )
+    parser.add_argument(
+        "--app",
+        action="store_true",
+        help="Launch calm in-process Qt 6 Native Desktop Control Panel (Ctrl+Shift+J + Tray).",
     )
     parser.add_argument(
         "--gui",
@@ -539,9 +544,13 @@ async def run_gui_hud(
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(lambda: cb(*call_args))
 
+        _tray_tasks: set[asyncio.Task[object]] = set()
+
         def _schedule_coro(coro_factory: Callable[[], object]) -> None:
             def _spawn() -> None:
-                asyncio.create_task(coro_factory())  # type: ignore[arg-type]
+                task = asyncio.create_task(coro_factory())  # type: ignore[arg-type]
+                _tray_tasks.add(task)
+                task.add_done_callback(_tray_tasks.discard)
 
             with contextlib.suppress(RuntimeError):
                 loop.call_soon_threadsafe(_spawn)
@@ -605,6 +614,39 @@ async def run_gui_hud(
         if tray is not None:
             tray.stop()
         await mgr.stop()
+
+
+def run_native_app(
+    *,
+    settings: JarvisSettings,
+    serve_web: bool = False,
+    half_duplex: bool = False,
+    text_only: bool = False,
+    start_sleeping: bool | None = None,
+    start_offline: bool = False,
+    enable_vision: bool = False,
+    echo_guard_mode: EchoGuardMode | None = None,
+    no_tray: bool = False,
+    argv: Sequence[str] | None = None,
+) -> int:
+    """Run JARVIS calm Qt 6 Native Desktop Control Panel (`--app`) in-process."""
+    from jarvis.native_app import JarvisNativeApp
+
+    if echo_guard_mode is not None:
+        settings.audio.echo_guard_mode = echo_guard_mode
+    elif half_duplex:
+        settings.audio.echo_guard_mode = "half_duplex"
+
+    app = JarvisNativeApp(
+        settings=settings,
+        serve_web=serve_web,
+        text_only=text_only,
+        start_sleeping=start_sleeping,
+        start_offline=start_offline,
+        enable_vision=enable_vision,
+        no_tray=no_tray,
+    )
+    return app.run(argv=argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -679,6 +721,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         except RuntimeError as exc:
             print(f"JARVIS CLI error: {exc}", file=sys.stderr)
+            return 1
+
+    if getattr(args, "app", False):
+        cfg = load_settings()
+        _apply_live_overrides(cfg, args)
+        configure_logging(cfg.logs_path, level=cfg.effective_log_level, console=False)
+        echo_mode = args.echo_guard or ("full_duplex" if args.headphones else None)
+        try:
+            return run_native_app(
+                settings=cfg,
+                serve_web=getattr(args, "serve_web", False),
+                half_duplex=args.half_duplex,
+                text_only=args.text_only,
+                start_sleeping=True if getattr(args, "start_sleeping", False) else None,
+                start_offline=getattr(args, "offline", False),
+                enable_vision=args.vision,
+                echo_guard_mode=echo_mode,
+                no_tray=args.no_tray,
+            )
+        except KeyboardInterrupt:
+            return 0
+        except RuntimeError as exc:
+            print(f"JARVIS Native App error: {exc}", file=sys.stderr)
             return 1
 
     if args.gui:

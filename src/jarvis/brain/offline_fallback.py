@@ -33,7 +33,7 @@ from jarvis.brain.base import (
     TurnMetricsCallback,
 )
 from jarvis.config.logging_setup import get_logger
-from jarvis.config.settings import JarvisSettings
+from jarvis.config.settings import JarvisSettings, resolve_powershell_executable
 from jarvis.core.event_bus import EventBus
 from jarvis.core.events import InterruptPlaybackEvent, SystemAlertEvent, TranscriptEvent
 
@@ -161,14 +161,21 @@ class WindowsSapiTTSBackend:
         env["JARVIS_TTS_B64"] = text_b64
         env["JARVIS_VOICE_B64"] = voice_b64
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
+            [
+                resolve_powershell_executable(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                ps_script,
+            ],
             capture_output=True,
             text=True,
             timeout=self._timeout_seconds,
             env=env,
             creationflags=creationflags,
             check=False,
+            shell=False,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return b""
@@ -235,14 +242,21 @@ class WindowsSapiSTTBackend:
         env = dict(os.environ)
         env["JARVIS_STT_WAV_B64"] = wav_b64
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
+        proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
+            [
+                resolve_powershell_executable(),
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                ps_script,
+            ],
             capture_output=True,
             text=True,
             timeout=self._timeout_seconds,
             env=env,
             creationflags=creationflags,
             check=False,
+            shell=False,
         )
         if proc.returncode != 0:
             return ""
@@ -687,7 +701,8 @@ class OfflineFallbackEngine(SessionEngine):
         return msg if isinstance(msg, dict) else {}
 
     async def _dispatch_tool_calls(self, calls: list[ToolCallPayload]) -> list[ToolResultPayload]:
-        assert self._tool_call_callback is not None
+        if self._tool_call_callback is None:
+            raise RuntimeError("Tool call callback is not configured.")
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[list[ToolResultPayload]] = loop.create_future()
         self._pending_tool_future = fut

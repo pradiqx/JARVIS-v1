@@ -204,7 +204,7 @@ class WindowsAppLauncherBackend:
             os.startfile(str(target_path))  # noqa: S606
             return
 
-        subprocess.Popen(
+        subprocess.Popen(  # noqa: S603 - allowlisted app executable with shell=False
             [cleaned],
             shell=False,
             stdin=subprocess.DEVNULL,
@@ -513,12 +513,11 @@ class CloseAppTool(BaseTool):
                 error=f"No closeable running window matched '{args.app_name}'.",
             )
 
-        closed: list[dict[str, Any]] = []
-        for win in safe_matches:
-            if await asyncio.to_thread(self._backend.close_window, win.hwnd):
-                closed.append(
-                    {"pid": win.pid, "process_name": win.process_name, "title": win.title}
-                )
+        closed: list[dict[str, Any]] = [
+            {"pid": win.pid, "process_name": win.process_name, "title": win.title}
+            for win in safe_matches
+            if await asyncio.to_thread(self._backend.close_window, win.hwnd)
+        ]
         if not closed:
             return ToolResult(
                 success=False,

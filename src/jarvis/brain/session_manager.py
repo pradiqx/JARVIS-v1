@@ -4,14 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import subprocess
-import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from typing import Any
-
-from google.genai import types
 
 from jarvis.audio import (
     AudioCapture,
@@ -21,6 +17,14 @@ from jarvis.audio import (
     SileroVADDetector,
     WakeWordDetector,
     generate_tone_pcm16,
+)
+from jarvis.brain._session_helpers import (
+    _default_cloud_probe,
+    _default_windows_toast,
+    _is_network_or_auth_outage,
+)
+from jarvis.brain._session_helpers import (
+    build_enter_sleep_tool as build_enter_sleep_tool,
 )
 from jarvis.brain.base import SessionEngine, ToolCallPayload, TurnMetrics
 from jarvis.brain.offline_fallback import OfflineFallbackEngine
@@ -51,7 +55,6 @@ from jarvis.tools import ToolExecutor, ToolRegistry
 from jarvis.tools.builtin import (
     AlertRecord,
     BrowserSessionManager,
-    EnterSleepModeTool,
     ProductivityStore,
     ScreenCaptureBackend,
     ScreenVisionController,
@@ -61,80 +64,6 @@ from jarvis.workflows import WorkflowEngine
 
 logger = get_logger("jarvis.brain.session_manager")
 _UNSET = object()
-
-
-def _default_windows_toast(title: str, message: str) -> None:
-    """Best-effort non-blocking Windows desktop toast notification."""
-    if sys.platform != "win32":
-        return
-    safe_title = title.replace("'", "''")
-    safe_msg = message.replace("'", "''")
-    ps_script = (
-        "[Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, "
-        "ContentType = WindowsRuntime] > $null; "
-        "$tpl = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent("
-        "[Windows.UI.Notifications.ToastTemplateType]::ToastText02); "
-        "$nodes = $tpl.GetElementsByTagName('text'); "
-        f"$nodes.Item(0).AppendChild($tpl.CreateTextNode('{safe_title}')) > $null; "
-        f"$nodes.Item(1).AppendChild($tpl.CreateTextNode('{safe_msg}')) > $null; "
-        "$toast = [Windows.UI.Notifications.ToastNotification]::new($tpl); "
-        "$notifier = [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("
-        "'JARVIS'); "
-        "$notifier.Show($toast);"
-    )
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    with contextlib.suppress(Exception):
-        subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_script],
-            check=False,
-            shell=False,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            timeout=3.0,
-            creationflags=creationflags,
-        )
-
-
-def build_enter_sleep_tool() -> types.Tool:
-    """Return a standalone Gemini Tool wrapping EnterSleepModeTool."""
-    decl = EnterSleepModeTool(on_sleep_requested=lambda _r: None).to_gemini_declaration()
-    return types.Tool(function_declarations=[decl])
-
-
-def _is_network_or_auth_outage(exc: Exception) -> bool:
-    if isinstance(exc, (OSError, TimeoutError, ConnectionError)):
-        return True
-    err_lower = str(exc).lower()
-    markers = (
-        "gemini_api_key is missing",
-        "api key not valid",
-        "network",
-        "getaddrinfo",
-        "name resolution",
-        "dns",
-        "unreachable",
-        "connection refused",
-        "connection reset",
-        "timed out",
-        "connect failed",
-        "cannot connect",
-        "clientconnectorerror",
-    )
-    return any(marker in err_lower for marker in markers)
-
-
-async def _default_cloud_probe() -> bool:
-    try:
-        async with asyncio.timeout(2.5):
-            _reader, writer = await asyncio.open_connection(
-                "generativelanguage.googleapis.com", 443
-            )
-        writer.close()
-        with contextlib.suppress(Exception):
-            await writer.wait_closed()
-        return True
-    except Exception:
-        return False
 
 
 class SessionManager:
@@ -296,7 +225,7 @@ class SessionManager:
         )
 
         preroll_count = max(
-            1, int(round(settings.audio.preroll_ms / float(settings.audio.chunk_ms)))
+            1, round(settings.audio.preroll_ms / float(settings.audio.chunk_ms))
         )
         self._preroll: deque[bytes] = deque(maxlen=preroll_count)
         self._pending_voice_chunks: list[str] = []
@@ -320,7 +249,20 @@ class SessionManager:
         self._productivity_task: asyncio.Task[None] | None = None
         self._vision_task: asyncio.Task[None] | None = None
         self._sleep_task: asyncio.Task[None] | None = None
+        self._background_tasks: set[asyncio.Task[Any]] = set()
         self._subscriptions: list[Subscription] = []
+
+    def _spawn_bg_task(
+        self,
+        coro: Any,
+        *,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> asyncio.Task[Any]:
+        target_loop = loop or asyncio.get_running_loop()
+        task = target_loop.create_task(coro)
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        return task
 
     def _register_default_tools(self) -> None:
         self._productivity_store = register_default_tools(
@@ -728,7 +670,9 @@ class SessionManager:
         self._turn_finished_event.set()
         if self._state_machine.state == AssistantState.THINKING_SPEAKING:
             loop = asyncio.get_running_loop()
-            loop.create_task(self._safe_transition(AssistantState.LISTENING, "barge_in"))
+            self._spawn_bg_task(
+                self._safe_transition(AssistantState.LISTENING, "barge_in"), loop=loop
+            )
 
     def _on_audio_chunk(self, pcm_24khz: bytes) -> None:
         self._last_activity_ts = time.monotonic()
@@ -739,14 +683,16 @@ class SessionManager:
         self._playback.enqueue(pcm_24khz)
         if self._state_machine.state == AssistantState.LISTENING:
             loop = asyncio.get_running_loop()
-            loop.create_task(self._safe_transition(AssistantState.THINKING_SPEAKING, "audio_out"))
+            self._spawn_bg_task(
+                self._safe_transition(AssistantState.THINKING_SPEAKING, "audio_out"), loop=loop
+            )
 
     def _on_turn_metrics(self, metrics: TurnMetrics) -> None:
         self._last_activity_ts = time.monotonic()
         self._turn_finished_event.set()
         self._echo_guard.end_speaker_turn()
         if self._web_server is not None and metrics.ttfa_ms is not None:
-            self._web_server.record_ttfa_ms(int(round(metrics.ttfa_ms)))
+            self._web_server.record_ttfa_ms(round(metrics.ttfa_ms))
         if self._external_metrics_cb is not None:
             self._external_metrics_cb(metrics)
         if (
@@ -754,7 +700,9 @@ class SessionManager:
             and not self._pending_sleep
         ):
             loop = asyncio.get_running_loop()
-            loop.create_task(self._safe_transition(AssistantState.LISTENING, "turn_complete"))
+            self._spawn_bg_task(
+                self._safe_transition(AssistantState.LISTENING, "turn_complete"), loop=loop
+            )
 
     def _on_resumption_update(self, new_handle: str, resumable: bool) -> None:
         self._resume_handle = new_handle
@@ -1334,7 +1282,7 @@ class SessionManager:
             )
         )
         if self._settings.tools.enable_windows_toasts:
-            asyncio.create_task(
+            self._spawn_bg_task(
                 asyncio.to_thread(
                     self._toast_notifier,
                     f"JARVIS {alert.kind.capitalize()}",

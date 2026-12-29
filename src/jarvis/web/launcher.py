@@ -20,7 +20,7 @@ def _default_spawn(cmd: list[str]) -> subprocess.Popen[bytes]:
     creationflags = 0
     if hasattr(subprocess, "DETACHED_PROCESS"):
         creationflags = int(subprocess.DETACHED_PROCESS) | int(subprocess.CREATE_NEW_PROCESS_GROUP)
-    return subprocess.Popen(
+    return subprocess.Popen(  # noqa: S603 - discovered Chromium binary + --app URL
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,

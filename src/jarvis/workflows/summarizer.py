@@ -100,7 +100,8 @@ class WorkflowSummarizer:
         return "Gemini API key missing for 'gemini' provider.", "failed"
 
     async def _summarize_via_gemini(self, prompt: str) -> str:
-        assert self._settings.gemini_api_key is not None
+        if self._settings.gemini_api_key is None:
+            raise RuntimeError("Gemini API key is missing for workflow summary.")
         api_key = self._settings.gemini_api_key.get_secret_value().strip()
         client = self._client_factory(api_key, self._settings.brain.api_version)
         response = await client.aio.models.generate_content(

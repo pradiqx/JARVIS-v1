@@ -65,7 +65,7 @@ def make_mcp_tool_name(
     if len(base) <= 64 and base not in used:
         return base
 
-    digest = hashlib.sha1(f"{prefix}:{remote_name}".encode()).hexdigest()[:6]
+    digest = hashlib.sha256(f"{prefix}:{remote_name}".encode()).hexdigest()[:6]
     head = base[: 64 - 7].rstrip("_") or "mcp_tool"
     candidate = f"{head}_{digest}"
     counter = 1
@@ -76,15 +76,81 @@ def make_mcp_tool_name(
     return candidate
 
 
+_UNSUPPORTED_GEMINI_SCHEMA_KEYS = frozenset(
+    {"$schema", "$id", "$defs", "definitions", "additionalProperties", "$comment"}
+)
+
+
+def _resolve_local_ref(ref: str, defs: Mapping[str, Any]) -> dict[str, Any] | None:
+    for prefix in ("#/$defs/", "#/definitions/"):
+        if ref.startswith(prefix):
+            target = defs.get(ref[len(prefix) :])
+            if isinstance(target, Mapping):
+                return dict(target)
+    return None
+
+
+def _sanitize_schema_node(
+    node: Any,
+    defs: Mapping[str, Any],
+    seen_refs: frozenset[str],
+) -> Any:
+    if isinstance(node, list):
+        return [_sanitize_schema_node(item, defs, seen_refs) for item in node]
+    if not isinstance(node, Mapping):
+        return node
+
+    raw_ref = node.get("$ref")
+    if isinstance(raw_ref, str) and raw_ref not in seen_refs:
+        target = _resolve_local_ref(raw_ref, defs)
+        if target is not None:
+            merged = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
+            return _sanitize_schema_node(merged, defs, seen_refs | {raw_ref})
+
+    cleaned: dict[str, Any] = {}
+    for key, val in node.items():
+        if key in _UNSUPPORTED_GEMINI_SCHEMA_KEYS:
+            continue
+        cleaned[str(key)] = _sanitize_schema_node(val, defs, seen_refs)
+
+    # Collapse JSON Schema null-unions (`anyOf` / `type: [T, "null"]`) for Gemini declarations
+    raw_type = cleaned.get("type")
+    if isinstance(raw_type, list):
+        non_null = [t for t in raw_type if t != "null"]
+        cleaned["type"] = non_null[0] if non_null else "string"
+
+    any_of = cleaned.get("anyOf")
+    if isinstance(any_of, list):
+        non_null_variants = [
+            v for v in any_of if not (isinstance(v, Mapping) and v.get("type") == "null")
+        ]
+        if len(non_null_variants) == 1 and isinstance(non_null_variants[0], Mapping):
+            variant = dict(non_null_variants[0])
+            cleaned.pop("anyOf", None)
+            cleaned = {**variant, **cleaned}
+
+    if cleaned.get("type") == "object" and "properties" not in cleaned:
+        cleaned["properties"] = {}
+    if cleaned.get("type") == "array" and "items" not in cleaned:
+        cleaned["items"] = {"type": "string"}
+    return cleaned
+
+
 def _sanitize_gemini_schema(raw_schema: Mapping[str, Any] | None) -> dict[str, Any]:
     if not raw_schema:
         return {"type": "object", "properties": {}}
-    cleaned = dict(raw_schema)
-    cleaned.pop("$schema", None)
-    cleaned.setdefault("type", "object")
-    if cleaned.get("type") == "object" and "properties" not in cleaned:
-        cleaned["properties"] = {}
-    return cleaned
+    defs: dict[str, Any] = {}
+    for def_key in ("$defs", "definitions"):
+        raw_defs = raw_schema.get(def_key)
+        if isinstance(raw_defs, Mapping):
+            defs.update({str(k): v for k, v in raw_defs.items()})
+    sanitized = _sanitize_schema_node(raw_schema, defs, frozenset())
+    if not isinstance(sanitized, dict):
+        return {"type": "object", "properties": {}}
+    sanitized.setdefault("type", "object")
+    if sanitized.get("type") == "object" and "properties" not in sanitized:
+        sanitized["properties"] = {}
+    return sanitized
 
 
 def _build_args_model_from_schema(

@@ -240,7 +240,8 @@ class ConnectorLifecycleManager:
                     }
                 )
             else:
-                assert preset.mcp_template is not None
+                if preset.mcp_template is None:
+                    raise RuntimeError(f"MCP preset '{preset.id}' is missing mcp_template.")
                 rec = mcp_map.get(preset.mcp_template.server_id)
                 mcp_installed = rec is not None
                 mcp_status = rec.status if rec is not None else "not_installed"
@@ -327,7 +328,8 @@ class ConnectorLifecycleManager:
         if preset.kind == "mcp":
             if self._mcp_manager is None:
                 raise RuntimeError("MCPClientManager is unavailable for MCP gallery preset.")
-            assert preset.mcp_template is not None
+            if preset.mcp_template is None:
+                raise RuntimeError(f"MCP preset '{preset.id}' is missing mcp_template.")
             sid = preset.mcp_template.server_id
             if self._mcp_manager.get_server(sid) is None:
                 if enabled:

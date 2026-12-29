@@ -525,7 +525,8 @@ class LiveVoiceCLI:
         bare_cmd = cmd[1:] if cmd.startswith("/") else ""
         if bare_cmd in CONTROL_GROUPS or bare_cmd in {"tools", "confirmations"}:
             disp = await self._ensure_control_dispatcher()
-            assert isinstance(disp, CliControlDispatcher)
+            if not isinstance(disp, CliControlDispatcher):
+                raise TypeError("Unexpected control dispatcher instance.")
             await disp.dispatch_line(line)
             return
 
@@ -908,7 +909,8 @@ class LiveVoiceCLI:
         )
 
     async def _command_loop(self) -> None:
-        assert self._cmd_queue is not None
+        if self._cmd_queue is None:
+            raise RuntimeError("LiveVoiceCLI command queue is not initialized.")
         while self._running:
             line = await self._cmd_queue.get()
             if not self._running:

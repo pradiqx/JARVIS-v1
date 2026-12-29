@@ -240,7 +240,7 @@ class ProductivityStore:
                 FROM reminders
                 WHERE {where}
                 ORDER BY trigger_at_utc ASC
-                """,
+                """,  # noqa: S608 - only '?' placeholders and static filter clauses
                 params,
             ).fetchall()
         return [AlertRecord(*row) for row in rows]
@@ -265,7 +265,7 @@ class ProductivityStore:
         where_sql = " AND ".join(clauses)
         with self._connect() as conn:
             cur = conn.execute(
-                f"UPDATE reminders SET status = ? WHERE {where_sql}",
+                f"UPDATE reminders SET status = ? WHERE {where_sql}",  # noqa: S608 - static clauses
                 params,
             )
             return int(cur.rowcount)
@@ -293,11 +293,11 @@ class ProductivityStore:
                 return []
             ids = [int(r[0]) for r in rows]
             placeholders = ",".join("?" for _ in ids)
-            conn.execute(
-                f"UPDATE reminders SET status = 'fired', fired_at_utc = ? "
-                f"WHERE id IN ({placeholders})",
-                [now_iso, *ids],
+            claim_sql = (
+                "UPDATE reminders SET status = 'fired', fired_at_utc = ? "  # noqa: S608 - '?' only
+                f"WHERE id IN ({placeholders})"
             )
+            conn.execute(claim_sql, [now_iso, *ids])
             conn.execute("COMMIT;")
             return [
                 AlertRecord(
@@ -348,24 +348,44 @@ class ProductivityStore:
         include_completed: bool = False,
     ) -> list[NoteTaskRecord]:
         """List stored notes and/or tasks."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        if kind != "all":
-            clauses.append("kind = ?")
-            params.append(kind)
-        if not include_completed:
-            clauses.append("completed = 0")
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
-            rows = conn.execute(
-                f"""
-                SELECT id, kind, content, completed, created_at_utc, updated_at_utc
-                FROM notes_tasks
-                {where_sql}
-                ORDER BY id DESC
-                """,
-                params,
-            ).fetchall()
+            if kind != "all" and not include_completed:
+                rows = conn.execute(
+                    """
+                    SELECT id, kind, content, completed, created_at_utc, updated_at_utc
+                    FROM notes_tasks
+                    WHERE kind = ? AND completed = 0
+                    ORDER BY id DESC
+                    """,
+                    (kind,),
+                ).fetchall()
+            elif kind != "all":
+                rows = conn.execute(
+                    """
+                    SELECT id, kind, content, completed, created_at_utc, updated_at_utc
+                    FROM notes_tasks
+                    WHERE kind = ?
+                    ORDER BY id DESC
+                    """,
+                    (kind,),
+                ).fetchall()
+            elif not include_completed:
+                rows = conn.execute(
+                    """
+                    SELECT id, kind, content, completed, created_at_utc, updated_at_utc
+                    FROM notes_tasks
+                    WHERE completed = 0
+                    ORDER BY id DESC
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, kind, content, completed, created_at_utc, updated_at_utc
+                    FROM notes_tasks
+                    ORDER BY id DESC
+                    """
+                ).fetchall()
         return [
             NoteTaskRecord(
                 id=int(r[0]),

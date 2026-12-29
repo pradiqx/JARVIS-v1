@@ -290,17 +290,17 @@ class SemanticMemoryStore:
                 """,
                 (fts_query, per_table),
             ).fetchall()
-            for r in p_rows:
-                candidates.append(
-                    (
-                        "profile",
-                        int(r["id"]),
-                        f"[{r['category']}] {r['fact_key']}: {r['fact_value']}",
-                        str(r["updated_at_utc"]),
-                        {"category": r["category"], "key": r["fact_key"]},
-                        float(r["rank_score"]),
-                    )
+            candidates.extend(
+                (
+                    "profile",
+                    int(r["id"]),
+                    f"[{r['category']}] {r['fact_key']}: {r['fact_value']}",
+                    str(r["updated_at_utc"]),
+                    {"category": r["category"], "key": r["fact_key"]},
+                    float(r["rank_score"]),
                 )
+                for r in p_rows
+            )
 
             e_rows = conn.execute(
                 """
@@ -314,17 +314,17 @@ class SemanticMemoryStore:
                 """,
                 (fts_query, per_table),
             ).fetchall()
-            for r in e_rows:
-                candidates.append(
-                    (
-                        "episode",
-                        int(r["id"]),
-                        str(r["summary"]),
-                        str(r["created_at_utc"]),
-                        {"topics": json.loads(str(r["topics_json"] or "[]"))},
-                        float(r["rank_score"]),
-                    )
+            candidates.extend(
+                (
+                    "episode",
+                    int(r["id"]),
+                    str(r["summary"]),
+                    str(r["created_at_utc"]),
+                    {"topics": json.loads(str(r["topics_json"] or "[]"))},
+                    float(r["rank_score"]),
                 )
+                for r in e_rows
+            )
 
             if include_turns:
                 t_rows = conn.execute(
@@ -339,17 +339,17 @@ class SemanticMemoryStore:
                     """,
                     (fts_query, per_table),
                 ).fetchall()
-                for r in t_rows:
-                    candidates.append(
-                        (
-                            "turn",
-                            int(r["id"]),
-                            f"{r['speaker']}: {r['text']}",
-                            str(r["created_at_utc"]),
-                            {"speaker": r["speaker"], "session_id": r["session_id"]},
-                            float(r["rank_score"]),
-                        )
+                candidates.extend(
+                    (
+                        "turn",
+                        int(r["id"]),
+                        f"{r['speaker']}: {r['text']}",
+                        str(r["created_at_utc"]),
+                        {"speaker": r["speaker"], "session_id": r["session_id"]},
+                        float(r["rank_score"]),
                     )
+                    for r in t_rows
+                )
 
         # Lower SQLite bm25() values are better matches
         candidates.sort(key=lambda item: item[5])

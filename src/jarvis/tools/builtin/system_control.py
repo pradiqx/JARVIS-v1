@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import ctypes
+import os
+import shutil
 import subprocess
 import time
 from collections.abc import Callable
@@ -103,10 +105,10 @@ class WindowsSystemBackend:
             secs = getattr(batt, "secsleft", None)
             minutes_left: int | None = None
             if isinstance(secs, (int, float)) and secs > 0:
-                minutes_left = int(round(secs / 60.0))
+                minutes_left = round(secs / 60.0)
             battery_info = {
                 "has_battery": True,
-                "percent": int(round(float(batt.percent))),
+                "percent": round(float(batt.percent)),
                 "plugged_in": bool(batt.power_plugged),
                 "minutes_left": minutes_left,
             }
@@ -179,8 +181,8 @@ class WindowsSystemBackend:
         if isinstance(val, list):
             if not val:
                 raise RuntimeError("No controllable display detected.")
-            return _clamp_percent(int(round(float(val[0]))))
-        return _clamp_percent(int(round(float(val))))
+            return _clamp_percent(round(float(val[0])))
+        return _clamp_percent(round(float(val)))
 
     def set_brightness(self, level: int) -> int:
         """Set primary monitor brightness (0..100)."""
@@ -208,8 +210,12 @@ class WindowsSystemBackend:
             return "System entering sleep mode."
         delay = max(0, min(300, int(delay_seconds)))
         flag = "/r" if action == "restart" else "/s"
-        subprocess.run(
-            ["shutdown", flag, "/t", str(delay)],
+        shutdown_exe = (
+            shutil.which("shutdown")
+            or str(Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "shutdown.exe")
+        )
+        subprocess.run(  # noqa: S603 - fixed shutdown executable path and validated flags
+            [shutdown_exe, flag, "/t", str(delay)],
             check=True,
             shell=False,
             capture_output=True,

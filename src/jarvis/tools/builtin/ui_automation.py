@@ -212,13 +212,13 @@ class WindowsUIAutomationBackend:
 
         events: list[_INPUT] = []
         for _ in range(clicks):
-            for flag in down_up:
-                events.append(
-                    _INPUT(
-                        type=_INPUT_MOUSE,
-                        union=_INPUT_UNION(mi=_MOUSEINPUT(dwFlags=flag)),
-                    )
+            events.extend(
+                _INPUT(
+                    type=_INPUT_MOUSE,
+                    union=_INPUT_UNION(mi=_MOUSEINPUT(dwFlags=flag)),
                 )
+                for flag in down_up
+            )
         self._send_inputs(events)
 
     def type_text(self, text: str, *, press_enter: bool) -> None:
@@ -227,52 +227,51 @@ class WindowsUIAutomationBackend:
         normalized = text.replace("\r\n", "\n")
         for ch in normalized:
             if ch == "\n":
-                for flags in (0, _KEYEVENTF_KEYUP):
-                    events.append(
-                        _INPUT(
-                            type=_INPUT_KEYBOARD,
-                            union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=_VK_RETURN, dwFlags=flags)),
-                        )
-                    )
-                continue
-            utf16_bytes = ch.encode("utf-16-le")
-            for idx in range(0, len(utf16_bytes), 2):
-                code_unit = int.from_bytes(utf16_bytes[idx : idx + 2], "little")
-                for flags in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP):
-                    events.append(
-                        _INPUT(
-                            type=_INPUT_KEYBOARD,
-                            union=_INPUT_UNION(
-                                ki=_KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=flags)
-                            ),
-                        )
-                    )
-
-        if press_enter:
-            for flags in (0, _KEYEVENTF_KEYUP):
-                events.append(
+                events.extend(
                     _INPUT(
                         type=_INPUT_KEYBOARD,
                         union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=_VK_RETURN, dwFlags=flags)),
                     )
+                    for flags in (0, _KEYEVENTF_KEYUP)
                 )
+                continue
+            utf16_bytes = ch.encode("utf-16-le")
+            for idx in range(0, len(utf16_bytes), 2):
+                code_unit = int.from_bytes(utf16_bytes[idx : idx + 2], "little")
+                events.extend(
+                    _INPUT(
+                        type=_INPUT_KEYBOARD,
+                        union=_INPUT_UNION(
+                            ki=_KEYBDINPUT(wVk=0, wScan=code_unit, dwFlags=flags)
+                        ),
+                    )
+                    for flags in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP)
+                )
+
+        if press_enter:
+            events.extend(
+                _INPUT(
+                    type=_INPUT_KEYBOARD,
+                    union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=_VK_RETURN, dwFlags=flags)),
+                )
+                for flags in (0, _KEYEVENTF_KEYUP)
+            )
         self._send_inputs(events)
 
     def press_hotkey(self, keys: list[str]) -> None:
         """Press keys down in order and release in reverse order."""
         vks = [_VK_MAP[_normalize_key(k)] for k in keys]
-        events: list[_INPUT] = []
-        for vk in vks:
-            events.append(
-                _INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=0)))
+        events: list[_INPUT] = [
+            _INPUT(type=_INPUT_KEYBOARD, union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=0)))
+            for vk in vks
+        ]
+        events.extend(
+            _INPUT(
+                type=_INPUT_KEYBOARD,
+                union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=_KEYEVENTF_KEYUP)),
             )
-        for vk in reversed(vks):
-            events.append(
-                _INPUT(
-                    type=_INPUT_KEYBOARD,
-                    union=_INPUT_UNION(ki=_KEYBDINPUT(wVk=vk, dwFlags=_KEYEVENTF_KEYUP)),
-                )
-            )
+            for vk in reversed(vks)
+        )
         self._send_inputs(events)
 
     def scroll_screen(self, *, clicks: int, x: int | None, y: int | None) -> None:

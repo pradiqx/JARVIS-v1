@@ -174,7 +174,8 @@ class ManageWorkflowsTool(BaseTool):
                 return ToolResult(success=True, data={"count": len(tpls), "templates": tpls})
 
             if args.action == "get":
-                assert args.workflow_id is not None
+                if args.workflow_id is None:
+                    raise ValueError("Missing 'workflow_id' for action 'get'.")
                 wf = self._engine.get_workflow(args.workflow_id.strip())
                 if wf is None:
                     return ToolResult(
@@ -193,7 +194,8 @@ class ManageWorkflowsTool(BaseTool):
                 return ToolResult(success=True, data={"count": len(runs), "runs": runs})
 
             if args.action == "install_template":
-                assert args.template_id is not None
+                if args.template_id is None:
+                    raise ValueError("Missing 'template_id' for action 'install_template'.")
                 snap = await self._engine.install_template(
                     args.template_id.strip(), enabled=args.enabled
                 )
@@ -207,7 +209,8 @@ class ManageWorkflowsTool(BaseTool):
                 )
 
             if args.action in {"create_cron", "create_event"}:
-                assert args.name is not None
+                if args.name is None:
+                    raise ValueError(f"Missing 'name' for action '{args.action}'.")
                 wid = (
                     args.workflow_id.strip().lower()
                     if args.workflow_id and args.workflow_id.strip()
@@ -287,7 +290,8 @@ class ManageWorkflowsTool(BaseTool):
                 )
 
             if args.action == "toggle":
-                assert args.workflow_id is not None
+                if args.workflow_id is None:
+                    raise ValueError("Missing 'workflow_id' for action 'toggle'.")
                 snap = await self._engine.toggle_workflow(args.workflow_id.strip(), args.enabled)
                 return ToolResult(
                     success=True,
@@ -299,11 +303,13 @@ class ManageWorkflowsTool(BaseTool):
                 )
 
             if args.action == "run_now":
-                assert args.workflow_id is not None
+                if args.workflow_id is None:
+                    raise ValueError("Missing 'workflow_id' for action 'run_now'.")
                 rec = await self._engine.run_now(args.workflow_id.strip())
                 return ToolResult(success=True, data=rec.to_dict())
 
-            assert args.workflow_id is not None
+            if args.workflow_id is None:
+                raise ValueError(f"Missing 'workflow_id' for action '{args.action}'.")
             removed = await self._engine.remove_workflow(args.workflow_id.strip())
             return ToolResult(
                 success=removed,

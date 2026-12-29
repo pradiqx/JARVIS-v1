@@ -81,8 +81,9 @@ def test_safe_fts_query_preserves_tamil_and_strips_syntax_chars() -> None:
 
 def test_onnx_embedder_mean_pooling_with_mocked_session(tmp_path: Path) -> None:
     class _FakeEncoded:
-        ids = [101, 2001, 102]
-        attention_mask = [1, 1, 0]
+        def __init__(self) -> None:
+            self.ids = [101, 2001, 102]
+            self.attention_mask = [1, 1, 0]
 
     class _FakeTokenizer:
         def encode(self, text: str) -> _FakeEncoded:

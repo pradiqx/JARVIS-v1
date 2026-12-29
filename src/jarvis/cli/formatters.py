@@ -53,7 +53,7 @@ def render_kv(
             if not isinstance(v, (int, float))
             else str(v)
         )
-        lines.append(f"{str(k):<{width}} : {val_txt}")
+        lines.append(f"{k!s:<{width}} : {val_txt}")
     return "\n".join(lines)
 
 
@@ -89,12 +89,11 @@ def render_table(
         for idx, cell in enumerate(r):
             widths[idx] = max(widths[idx], len(cell))
 
-    header_line = " | ".join(f"{str(headers[i]):<{widths[i]}}" for i in range(cols))
+    header_line = " | ".join(f"{headers[i]!s:<{widths[i]}}" for i in range(cols))
     sep_line = "-+-".join("-" * widths[i] for i in range(cols))
     lines.append(header_line)
     lines.append(sep_line)
-    for r in norm_rows:
-        lines.append(" | ".join(f"{r[i]:<{widths[i]}}" for i in range(cols)))
+    lines.extend(" | ".join(f"{r[i]:<{widths[i]}}" for i in range(cols)) for r in norm_rows)
     return "\n".join(lines)
 
 

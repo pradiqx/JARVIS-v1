@@ -199,10 +199,11 @@ class RagWorkspaceManager:
             )
             return ("indexed", 0, None)
 
-        vectors = []
-        if self._embedder is not None:
-            for draft in drafts:
-                vectors.append(self._embedder.embed_passage(draft.text))
+        vectors = (
+            [self._embedder.embed_passage(draft.text) for draft in drafts]
+            if self._embedder is not None
+            else []
+        )
 
         rec = self._store.upsert_document_chunks(
             path_str=canonical,

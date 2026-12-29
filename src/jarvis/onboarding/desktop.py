@@ -18,6 +18,7 @@ from jarvis.audio import list_audio_devices
 from jarvis.config.settings import (
     JarvisSettings,
     describe_gemini_key_source,
+    resolve_powershell_executable,
     save_user_settings,
 )
 
@@ -131,7 +132,9 @@ def ensure_orb_icon(icon_path: Path) -> Path:
 
 
 def _default_ps_runner(cmd: list[str]) -> tuple[int, str]:
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+    proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
+        cmd, capture_output=True, text=True, timeout=20, check=False, shell=False
+    )
     combined = (proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")
     return (int(proc.returncode), combined.strip())
 
@@ -363,7 +366,7 @@ class DesktopOnboardingService:
                 ]
             )
 
-        shell_exe = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+        shell_exe = resolve_powershell_executable(prefer_pwsh=True)
         code, output = self._run_cmd(
             [shell_exe, "-NoProfile", "-NonInteractive", "-Command", "; ".join(ps_lines)]
         )

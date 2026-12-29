@@ -2,22 +2,29 @@
 
 A zero-budget, low-latency, security-hardened personal voice assistant built from scratch in Python.
 
-## Core Capabilities (Planned Across 15 Inches)
+## Core Capabilities
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the repository layout, configuration precedence, and module overview.
 - **Live Voice Engine**: `gemini-4-live` (`v1beta` WebSocket Live API) for native English, Tamil, and Tanglish conversation.
 - **Lifecycle**: Continuous listening when Awake -> explicit sleep command -> zero-cloud local wake-word listening when Sleeping.
 - **Intelligent Memory**: 3-layer local SQLite + FTS5 + multilingual ONNX semantic recall.
 - **PC Control & Extensibility**: 3-tier risk guardrails, built-in Windows/Web/Vision tools, local Python plugins, and dynamic MCP servers.
+- **Native Desktop Control Panel (`--app`)**: Calm, ultra-low-latency Qt 6 / QML Everyday Studio desktop app (`src/jarvis/native_app/`) running directly in-process against `SessionManager` with zero open TCP ports by default (`--app --serve-web` optionally enables loopback `--cli --attach`), Light Porcelain paper + Soft Slate Dark Mode toggle, `Ctrl+Shift+J` global hotkey, and Win32 system tray.
 - **Chamfered Telemetry HUD (`--gui`)**: Localhost dark-glass Arc-Reactor HUD (React + TypeScript bundled offline in `src/jarvis/web/static`) in a frameless Edge/Chrome `--app` desktop window with Win32 System Tray and `Ctrl+Shift+J` global hotkey.
 - **Plain-Text CLI Control Panel (`--cli`, `--attach`, & Domain Subcommands)**: Monochrome, non-clickable ASCII control panel covering all 25 domains (`status`, `session`, `pc`, `files`, `browser`, `gmail`, `calendar`, `drive`, `tasks`, `tool`, `security`, `audit`, `settings`, `secrets`, `plugins`, `mcp`, `gallery`, `rest`, `workflows`, `alerts`, `notes`, `memory`, `rag`, `vision`, `logs`) via one-shot subcommands (with optional `--json`), quiet-by-default `--cli` shell (`--mic` for voice), `--attach` to running `--gui`, and shared `/` routing inside `--live-cli`.
 
-## Inch 1–20 Complete Quickstart
+## Complete Quickstart
 
 ```powershell
 uv sync --python 3.11
+# Optional local Whisper STT extra:
+# uv sync --python 3.11 --extra offline-stt
 uv run python -m jarvis.main --check-env
 uv run python -m jarvis.main --list-audio
 uv run python -m jarvis.main --list-voices --voice-lang ta-IN
 uv run python -m jarvis.main --audio-smoke --seconds 3
+uv run python -m jarvis.main --app
+uv run python -m jarvis.main --app --serve-web
 uv run python -m jarvis.main --gui
 uv run python -m jarvis.main --gui --no-tray
 uv run python -m jarvis.main --cli

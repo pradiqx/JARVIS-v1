@@ -107,7 +107,8 @@ class AudioCapture:
             raise
 
     def _open_stream(self) -> None:
-        assert self._loop is not None
+        if self._loop is None:
+            raise RuntimeError("AudioCapture stream loop is not initialized.")
         device, _fell_back = self._device_resolver(
             self._config.input_device,
             "input",

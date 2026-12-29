@@ -66,10 +66,10 @@ def collect_telemetry_sync(mgr: SessionManager) -> dict[str, Any]:
         battery = {"has_battery": False, "power_source": "AC"}
     else:
         secs = getattr(batt, "secsleft", None)
-        mins = int(round(secs / 60.0)) if isinstance(secs, (int, float)) and secs > 0 else None
+        mins = round(secs / 60.0) if isinstance(secs, (int, float)) and secs > 0 else None
         battery = {
             "has_battery": True,
-            "percent": int(round(float(batt.percent))),
+            "percent": round(float(batt.percent)),
             "plugged_in": bool(batt.power_plugged),
             "minutes_left": mins,
         }

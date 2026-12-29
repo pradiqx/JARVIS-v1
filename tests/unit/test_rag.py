@@ -37,7 +37,7 @@ class _KeywordEmbedder:
         vec = np.zeros(8, dtype=np.float32)
         lowered = text.lower()
         for word in lowered.replace("?", " ").replace(".", " ").split():
-            digest = hashlib.md5(word.encode("utf-8")).digest()
+            digest = hashlib.sha256(word.encode("utf-8")).digest()
             idx = digest[0] % 8
             vec[idx] += 1.0
         norm = float(np.linalg.norm(vec))

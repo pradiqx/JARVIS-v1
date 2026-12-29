@@ -13,7 +13,7 @@ from typing import Protocol
 from pydantic import BaseModel, Field
 
 from jarvis.config.logging_setup import redact_text
-from jarvis.config.settings import ToolsConfig
+from jarvis.config.settings import ToolsConfig, resolve_powershell_executable
 from jarvis.security.tiers import RiskTier
 from jarvis.tools.base import BaseTool, ToolResult
 
@@ -125,7 +125,7 @@ class WindowsPowerShellBackend:
         """Execute `command` inside `cwd` using powershell.exe."""
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = await asyncio.create_subprocess_exec(
-            "powershell.exe",
+            resolve_powershell_executable(),
             "-NoProfile",
             "-NonInteractive",
             "-Command",

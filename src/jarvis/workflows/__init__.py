@@ -34,11 +34,11 @@ from jarvis.workflows.templates import (
 )
 
 __all__ = [
+    "WORKFLOW_TEMPLATES",
     "CronSchedule",
     "LocalEventMonitor",
     "MonitorBackend",
     "ObservedEvent",
-    "WORKFLOW_TEMPLATES",
     "WindowsMonitorBackend",
     "WorkflowConfigStore",
     "WorkflowCursor",

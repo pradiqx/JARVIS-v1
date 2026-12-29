@@ -14,6 +14,7 @@ from jarvis.config.settings import (
     WorkflowsConfig,
     describe_gemini_key_source,
     load_settings,
+    resolve_powershell_executable,
     save_user_settings,
     user_settings_path,
 )
@@ -34,6 +35,7 @@ __all__ = [
     "get_logger",
     "load_settings",
     "redact_text",
+    "resolve_powershell_executable",
     "save_user_settings",
     "user_settings_path",
 ]

@@ -147,7 +147,7 @@ class LocalEventMonitor:
                             ObservedEvent(
                                 workflow_id=wf.id,
                                 event_kind="battery_below",
-                                payload={"percent": int(round(batt_pct)), "plugged_in": plugged},
+                                payload={"percent": round(batt_pct), "plugged_in": plugged},
                             )
                         )
                     elif not condition_now:
@@ -157,7 +157,7 @@ class LocalEventMonitor:
                         ObservedEvent(
                             workflow_id=wf.id,
                             event_kind="battery_plugged_in",
-                            payload={"percent": int(round(batt_pct)), "plugged_in": True},
+                            payload={"percent": round(batt_pct), "plugged_in": True},
                         )
                     )
                 elif ek == "cpu_above":
@@ -211,15 +211,15 @@ class LocalEventMonitor:
                             "preview": sanitize_bounded_text(clean_clip, max_len=120),
                             "sha256_prefix": digest[:12],
                         }
-                        for wf in active:
-                            if wf.trigger.event_kind == "clipboard_changed":
-                                events.append(
-                                    ObservedEvent(
-                                        workflow_id=wf.id,
-                                        event_kind="clipboard_changed",
-                                        payload=clip_payload,
-                                    )
-                                )
+                        events.extend(
+                            ObservedEvent(
+                                workflow_id=wf.id,
+                                event_kind="clipboard_changed",
+                                payload=clip_payload,
+                            )
+                            for wf in active
+                            if wf.trigger.event_kind == "clipboard_changed"
+                        )
 
         # 3. Foreground window focus changes (strictly suppressed on sensitive windows)
         if "window_focused" in kinds and fg is not None and sensitive_reason is None:

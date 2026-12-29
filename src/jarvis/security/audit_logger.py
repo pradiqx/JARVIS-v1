@@ -11,7 +11,9 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from jarvis.config.logging_setup import redact_text
+from jarvis.config.logging_setup import get_logger, redact_text
+
+logger = get_logger("jarvis.security.audit")
 
 _SENSITIVE_ARG_KEYS = frozenset(
     {
@@ -185,7 +187,7 @@ class AuditLogger:
             {where_sql}
             ORDER BY id DESC
             LIMIT ?
-        """
+        """  # noqa: S608 - clauses are static column filters using '?' parameters
         params.append(max(1, limit))
 
         with self._connect() as conn:
@@ -277,7 +279,8 @@ class AuditLogger:
                 if parsed.tzinfo is None:
                     parsed = parsed.replace(tzinfo=UTC)
                 local_dt = parsed.astimezone(now_local.tzinfo)
-            except Exception:
+            except ValueError as exc:
+                logger.debug("audit_timestamp_parse_skipped", raw=str(ts_raw), error=repr(exc))
                 continue
 
             day_bucket = day_map.get(local_dt.date().isoformat())

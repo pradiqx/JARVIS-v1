@@ -70,7 +70,7 @@ def resample_pcm16(
         kernel = np.ones(taps, dtype=np.float32) / float(taps)
         signal = np.convolve(signal, kernel, mode="same")
 
-    dst_len = max(1, int(round(signal.size * dst_rate / src_rate)))
+    dst_len = max(1, round(signal.size * dst_rate / src_rate))
     step = src_rate / dst_rate
     target_positions = np.arange(dst_len, dtype=np.float64) * step
     np.clip(target_positions, 0.0, float(signal.size - 1), out=target_positions)
@@ -99,7 +99,7 @@ def generate_tone_pcm16(
     """Generate a smooth sine-wave verification tone in 16-bit LE mono PCM."""
     if duration_s <= 0 or sample_rate <= 0:
         return b""
-    total_samples = max(1, int(round(duration_s * sample_rate)))
+    total_samples = max(1, round(duration_s * sample_rate))
     t = np.arange(total_samples, dtype=np.float64) / float(sample_rate)
     wave = np.sin(2.0 * np.pi * freq_hz * t)
 

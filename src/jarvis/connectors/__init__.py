@@ -52,6 +52,8 @@ from jarvis.connectors.rest_adapter import (
 )
 
 __all__ = [
+    "DEFAULT_GOOGLE_SCOPES",
+    "GALLERY_PRESETS",
     "ConnectorConfigStore",
     "ConnectorLifecycleManager",
     "ConnectorStateFile",
@@ -59,9 +61,7 @@ __all__ = [
     "CustomConnectorConfig",
     "CustomConnectorRecord",
     "CustomRestTool",
-    "DEFAULT_GOOGLE_SCOPES",
     "DiscordSendWebhookTool",
-    "GALLERY_PRESETS",
     "GCalCreateEventTool",
     "GCalListEventsTool",
     "GCalManageTool",

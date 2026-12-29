@@ -385,8 +385,8 @@ class WebControlServer:
                         await websocket.send_text('{"type":"pong","payload":{}}')
             except WebSocketDisconnect:
                 pass
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("ws_client_loop_ended", error=repr(exc))
             finally:
                 self._ws_clients.discard(websocket)
 

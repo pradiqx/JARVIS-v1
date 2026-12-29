@@ -7,14 +7,19 @@ import contextlib
 import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 import websockets
 
 from jarvis.cli.discovery import RuntimeSessionInfo
+from jarvis.config.logging_setup import get_logger
 from jarvis.web.routes_system import collect_telemetry_sync
-from jarvis.web.server import WebControlServer
+
+if TYPE_CHECKING:
+    from jarvis.web.server import WebControlServer
+
+logger = get_logger("jarvis.cli.client")
 
 
 class ControlClientError(RuntimeError):
@@ -89,7 +94,8 @@ class ControlClient:
         """Initialize HTTP transport and live event pump without unnecessary ports."""
         self._closed = False
         if self._mode == "standalone":
-            assert self._web_server is not None
+            if self._web_server is None:
+                raise RuntimeError("Standalone ControlClient requires a WebControlServer.")
             if self._serve_web:
                 await self._web_server.start()
             else:
@@ -105,7 +111,8 @@ class ControlClient:
             if self._enable_telemetry_loop:
                 self._bg_tasks.append(asyncio.create_task(self._standalone_telemetry_loop()))
         else:
-            assert self._remote_info is not None
+            if self._remote_info is None:
+                raise RuntimeError("Remote ControlClient requires RuntimeSessionInfo.")
             self._http = httpx.AsyncClient(
                 base_url=self._remote_info.base_url,
                 headers={"Authorization": f"Bearer {self._remote_info.launch_token}"},
@@ -143,7 +150,8 @@ class ControlClient:
             self._event_queue.put_nowait((msg_type, payload))
 
     async def _standalone_telemetry_loop(self) -> None:
-        assert self._web_server is not None
+        if self._web_server is None:
+            raise RuntimeError("Standalone ControlClient requires a WebControlServer.")
         mgr = self._web_server.session_manager
         while not self._closed:
             try:
@@ -151,12 +159,13 @@ class ControlClient:
                 self.push_local_event("telemetry", data)
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("standalone_telemetry_loop_error", error=repr(exc))
             await asyncio.sleep(self._telemetry_interval_s)
 
     async def _remote_ws_loop(self) -> None:
-        assert self._remote_info is not None
+        if self._remote_info is None:
+            raise RuntimeError("Remote ControlClient requires RuntimeSessionInfo.")
         ws_url = self._remote_info.ws_url
         while not self._closed:
             try:

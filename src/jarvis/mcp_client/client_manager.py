@@ -105,7 +105,8 @@ def _default_session_factory(
         dpapi_path = settings.secrets_dpapi_path
         async with AsyncExitStack() as stack:
             if cfg.transport == "stdio":
-                assert cfg.command is not None
+                if cfg.command is None:
+                    raise ValueError(f"Stdio MCP server '{cfg.id}' requires 'command'.")
                 params = StdioServerParameters(
                     command=cfg.command,
                     args=list(cfg.args),
@@ -114,7 +115,8 @@ def _default_session_factory(
                 )
                 read_stream, write_stream = await stack.enter_async_context(stdio_client(params))
             else:
-                assert cfg.url is not None
+                if cfg.url is None:
+                    raise ValueError(f"HTTP MCP server '{cfg.id}' requires 'url'.")
                 headers = expand_http_headers(cfg.headers, env_file=env_file, dpapi_path=dpapi_path)
                 http_client = create_mcp_http_client(headers=headers or None)
                 await stack.enter_async_context(http_client)
@@ -133,6 +135,17 @@ def _default_session_factory(
             yield session
 
     return _ctx()
+
+
+def _format_mcp_connection_error(server_id: str, exc: Exception) -> str:
+    err_text = str(exc).strip() or exc.__class__.__name__
+    lowered = err_text.lower()
+    if "4551" in lowered or "application control" in lowered:
+        return (
+            f"{err_text} — Blocked by Windows Application Control (WinError 4551). "
+            f"Disable '{server_id}' or configure a signed binary in data/mcp_servers.json."
+        )
+    return err_text
 
 
 def _extract_tool_descriptors(list_result: Any) -> list[MCPToolDescriptor]:
@@ -439,11 +452,12 @@ class MCPClientManager:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            runtime.connect_error = exc
+            formatted_err = _format_mcp_connection_error(cfg.id, exc)
+            runtime.connect_error = RuntimeError(formatted_err)
             runtime.status = "error"
-            runtime.error_message = str(exc)
+            runtime.error_message = formatted_err
             runtime.ready_event.set()
-            logger.warning("mcp_server_session_error", server_id=cfg.id, error=str(exc))
+            logger.warning("mcp_server_session_error", server_id=cfg.id, error=formatted_err)
         finally:
             runtime.session = None
 
@@ -553,8 +567,8 @@ class MCPClientManager:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError, Exception):
                     await task
-            except BaseException:
-                pass
+            except BaseException as exc:
+                logger.debug("mcp_server_task_stop_ignored", error=repr(exc))
 
     def _build_record(self, cfg: MCPServerConfig) -> MCPServerRecord:
         rt = self._runtimes.get(cfg.id)

@@ -136,7 +136,8 @@ class MemoryConsolidator:
             return None, "failed"
 
     async def _extract_via_gemini(self, transcript: str) -> ConsolidationPayload:
-        assert self._settings.gemini_api_key is not None
+        if self._settings.gemini_api_key is None:
+            raise RuntimeError("Gemini API key is missing for memory consolidation.")
         api_key = self._settings.gemini_api_key.get_secret_value().strip()
         client = self._client_factory(api_key, self._settings.brain.api_version)
         prompt = f"{_CONSOLIDATION_SYSTEM_PROMPT}\n\nTranscript:\n{transcript}"

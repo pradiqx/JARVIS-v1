@@ -5,11 +5,16 @@ from __future__ import annotations
 import csv
 import io
 import re
-import xml.etree.ElementTree as ET
 import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
+
+from defusedxml import ElementTree as ET
+
+from jarvis.config.logging_setup import get_logger
+
+logger = get_logger("jarvis.rag.extractors")
 
 TEXT_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -172,7 +177,8 @@ def _extract_pdf(path: Path) -> list[ExtractedSection]:
         with_err = ""
         try:
             with_err = page.extract_text() or ""
-        except Exception:
+        except Exception as exc:
+            logger.debug("pdf_page_extract_skipped", path=str(path), page=idx, error=repr(exc))
             continue
         cleaned = _clean_text(with_err)
         if cleaned:
@@ -443,11 +449,11 @@ def chunk_sections(
 
 
 __all__ = [
+    "SUPPORTED_DOC_EXTENSIONS",
+    "TEXT_EXTENSIONS",
     "DocumentChunkDraft",
     "ExtractedSection",
     "ExtractionError",
-    "SUPPORTED_DOC_EXTENSIONS",
-    "TEXT_EXTENSIONS",
     "chunk_sections",
     "extract_document_sections",
     "is_supported_doc",

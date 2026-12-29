@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 from pathlib import Path
 from typing import Any, Literal
 
@@ -92,11 +93,12 @@ class MemoryConfig(BaseModel):
 
 
 class GUIConfig(BaseModel):
-    """Desktop HUD and global hotkey configuration."""
+    """Desktop HUD, Native Studio app, and global hotkey configuration."""
 
     orb_always_on_top: bool = True
     hotkey: str = "Ctrl+Shift+J"
     tamil_font: str = "Nirmala UI"
+    native_dark: bool = False
 
 
 class ToolsConfig(BaseModel):
@@ -715,3 +717,17 @@ def load_settings(
     if anchor_caches:
         settings.configure_cache_environment()
     return settings
+
+
+def resolve_powershell_executable(*, prefer_pwsh: bool = False) -> str:
+    """Resolve an absolute PowerShell executable path when available on Windows."""
+    names = ("pwsh", "powershell") if prefer_pwsh else ("powershell",)
+    for name in names:
+        found = shutil.which(name)
+        if found:
+            return found
+    sys_root = Path(os.environ.get("SYSTEMROOT", r"C:\Windows"))
+    win_ps = sys_root / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    if win_ps.exists():
+        return str(win_ps)
+    return "powershell.exe"

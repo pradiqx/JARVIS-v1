@@ -24,7 +24,6 @@ from jarvis.cli.prompts import (
 )
 from jarvis.config.settings import JarvisSettings
 from jarvis.core import EventBus
-from jarvis.web import WebControlServer
 
 
 def _build_standalone_session(
@@ -103,7 +102,8 @@ async def _open_cli_client(
         with contextlib.suppress(Exception):
             await mgr.vision_controller.enable(reason="cli_startup")
 
-    srv = WebControlServer(mgr, record_runtime_file=bool(serve_web))
+    srv_mod = __import__("jarvis.web.server", fromlist=["WebControlServer"])
+    srv = srv_mod.WebControlServer(mgr, record_runtime_file=bool(serve_web))
     client = ControlClient(
         mode="standalone",
         web_server=srv,
@@ -160,12 +160,14 @@ class CliControlShell:
         """Read next line synchronously on worker thread via the single stdin router."""
         if prompt_text:
             self._emit_clean(prompt_text.rstrip())
-        assert self._loop is not None
+        if self._loop is None:
+            raise RuntimeError("CLI shell event loop is not running.")
         fut = asyncio.run_coroutine_threadsafe(self._await_next_line(), self._loop)
         return fut.result()
 
     async def _await_next_line(self) -> str:
-        assert self._loop is not None
+        if self._loop is None:
+            raise RuntimeError("CLI shell event loop is not running.")
         waiter: asyncio.Future[str] = self._loop.create_future()
         self._line_waiter = waiter
         try:

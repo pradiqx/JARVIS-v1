@@ -184,7 +184,7 @@ async def test_controller_diff_gating_privacy_filters_and_tools(
     assert len(sent_frames) == 3
 
     # Idle heartbeat allows periodic resend even on static pixels
-    controller._vision_cfg.idle_heartbeat_seconds = 0.01  # noqa: SLF001
+    controller._vision_cfg.idle_heartbeat_seconds = 0.01
     await asyncio.sleep(0.02)
     hb_out = await controller.capture_and_send(force=False)
     assert hb_out.status == "captured"
