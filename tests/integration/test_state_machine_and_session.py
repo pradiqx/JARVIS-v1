@@ -415,7 +415,7 @@ async def test_session_manager_triggers_timer_chimes_and_confirmation_cue(
         text_only=True,
     )
 
-    assert len(mgr.tool_registry.list_tools()) == 52
+    assert len(mgr.tool_registry.list_tools()) == 53
     for expected in (
         "read_screen_text",
         "web_search",

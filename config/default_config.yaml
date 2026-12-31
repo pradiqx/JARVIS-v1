@@ -154,6 +154,49 @@ offline:
   tts_tamil_voice: "Microsoft Valluvar"
   max_history_turns: 12
   max_tool_rounds: 4
+  local_tool_allowlist:
+    - "enter_sleep_mode"
+    - "get_current_time"
+    - "get_system_status"
+    - "audio_volume"
+    - "screen_brightness"
+    - "power_control"
+    - "open_app"
+    - "list_running_apps"
+    - "focus_app"
+    - "close_app"
+    - "set_timer"
+    - "set_alarm"
+    - "add_reminder"
+    - "manage_alerts"
+    - "manage_notes_tasks"
+    - "search_files"
+    - "list_directory"
+    - "read_text_file"
+    - "write_text_file"
+    - "move_copy_file"
+    - "delete_file"
+    - "organize_folder"
+    - "clipboard"
+    - "run_powershell"
+    - "get_ui_info"
+    - "inspect_ui_controls"
+    - "control_ui_element"
+    - "explorer_context"
+    - "media_control"
+    - "office_bridge"
+    - "browser_tabs"
+    - "browser_navigate"
+    - "browser_inspect_dom"
+    - "browser_act"
+    - "manage_workflows"
+    - "rag_search"
+    - "manage_documents"
+    - "recall_memory"
+    - "remember_fact"
+    - "forget_memory"
+    - "set_incognito_mode"
+    - "gui_control"
 
 browser:
   enabled: true
@@ -207,8 +250,9 @@ web:
   auto_open_app_window: false
   telemetry_interval_seconds: 2.0
   max_log_lines: 250
-  theme: "cyan"
+  theme: "ember"
   reduced_motion: false
+  hud_sfx_enabled: false
   sidebar_collapsed: false
   developer_mode: false
   safety_preset: "autonomous"

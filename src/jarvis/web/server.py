@@ -44,7 +44,9 @@ from jarvis.core.events import (
     WorkflowUpdatedEvent,
 )
 from jarvis.web.auth import WebAuthManager
+from jarvis.web.gui_controller import GuiAutonomousController
 from jarvis.web.routes_extensions import build_extension_routes
+from jarvis.web.routes_gui import build_gui_routes
 from jarvis.web.routes_pc import build_pc_routes
 from jarvis.web.routes_system import build_system_routes, collect_telemetry_sync
 from jarvis.web.routes_workspace import build_workspace_routes
@@ -134,11 +136,21 @@ class WebControlServer:
         session_manager: SessionManager,
         *,
         auth: WebAuthManager | None = None,
+        gui_controller: GuiAutonomousController | None = None,
         record_runtime_file: bool = True,
     ) -> None:
         self._mgr = session_manager
         self._auth = auth or WebAuthManager()
         self._record_runtime_file = record_runtime_file
+        self._ws_clients: set[WebSocket] = set()
+        self._local_listeners: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
+        self._gui_controller = gui_controller or GuiAutonomousController(
+            state_path=session_manager.settings.data_path / "gui_state.json",
+            settings=session_manager.settings,
+            tool_executor=getattr(session_manager, "tool_executor", None),
+        )
+        self._gui_controller.set_broadcast_fn(self._broadcast_ws)
+        self._gui_controller.set_client_count_fn(lambda: len(self._ws_clients))
         self._app = self._build_app()
 
         self._socket: socket.socket | None = None
@@ -146,8 +158,6 @@ class WebControlServer:
         self._server: _NoSignalUvicornServer | None = None
         self._serve_task: asyncio.Task[None] | None = None
         self._telemetry_task: asyncio.Task[None] | None = None
-        self._ws_clients: set[WebSocket] = set()
-        self._local_listeners: set[asyncio.Queue[tuple[str, dict[str, Any]]]] = set()
         self._subscriptions: list[Subscription] = []
         self._running = False
 
@@ -162,6 +172,10 @@ class WebControlServer:
     @property
     def auth(self) -> WebAuthManager:
         return self._auth
+
+    @property
+    def gui_controller(self) -> GuiAutonomousController:
+        return self._gui_controller
 
     @property
     def port(self) -> int:
@@ -218,11 +232,13 @@ class WebControlServer:
             "web_url": self.base_url,
             "theme": s.web.theme,
             "reduced_motion": s.web.reduced_motion,
+            "hud_sfx_enabled": s.web.hud_sfx_enabled,
             "sidebar_collapsed": s.web.sidebar_collapsed,
             "developer_mode": s.web.developer_mode,
             "safety_preset": s.web.safety_preset,
             "onboarding_completed": s.onboarding.completed,
             "hotkey": s.gui.hotkey,
+            "gui_state": self._gui_controller.get_state(),
         }
 
     def add_local_listener(self, queue: asyncio.Queue[tuple[str, dict[str, Any]]]) -> None:
@@ -381,10 +397,33 @@ class WebControlServer:
                     json.dumps({"type": "snapshot", "payload": self._build_snapshot()})
                 )
                 while True:
-                    # Drain client keepalive pings cleanly
+                    # Drain client keepalive pings and handle bidirectional GUI messages
                     msg = await websocket.receive_text()
                     if msg == "ping":
                         await websocket.send_text('{"type":"pong","payload":{}}')
+                        continue
+                    try:
+                        frame = json.loads(msg)
+                    except ValueError:
+                        continue
+                    if not isinstance(frame, dict):
+                        continue
+                    msg_type = str(frame.get("type") or "").strip()
+                    payload = frame.get("payload")
+                    if not isinstance(payload, dict):
+                        payload = {}
+                    if msg_type == "gui_client_state":
+                        self._gui_controller.update_client_state(payload)
+                    elif msg_type == "gui_ack":
+                        raw_data = payload.get("data")
+                        self._gui_controller.resolve_ack(
+                            str(payload.get("cmd_id") or ""),
+                            bool(payload.get("ok", False)),
+                            str(payload.get("detail") or ""),
+                            raw_data if isinstance(raw_data, dict) else None,
+                        )
+                    elif msg_type == "gui_user_action":
+                        await self._gui_controller.handle_user_action(payload)
             except WebSocketDisconnect:
                 pass
             except Exception as exc:
@@ -402,6 +441,7 @@ class WebControlServer:
                 "/api/confirmations/{request_id}/resolve", resolve_confirmation, methods=["POST"]
             ),
             WebSocketRoute("/ws", ws_endpoint),
+            *build_gui_routes(self),
             *build_system_routes(self),
             *build_extension_routes(self),
             *build_pc_routes(self),

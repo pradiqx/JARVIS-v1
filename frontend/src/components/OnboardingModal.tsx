@@ -1,18 +1,15 @@
 import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
-  CheckCircle2,
   FolderPlus,
   KeyRound,
   MonitorCheck,
-  Palette,
   Rocket,
-  ShieldCheck,
+  Settings,
   X,
 } from "lucide-react";
 import { api } from "../api";
 import { useJarvis } from "../store";
-import type { StudioTheme } from "../types";
 
 interface EnvCheckData {
   python_version?: string;
@@ -33,21 +30,14 @@ interface OnboardingStatus {
 }
 
 const STEPS = [
-  { id: 0, title: "Readiness", icon: MonitorCheck },
-  { id: 1, title: "Brain & Key", icon: KeyRound },
-  { id: 2, title: "Docs RAG", icon: FolderPlus },
-  { id: 3, title: "Theme & Desktop", icon: Palette },
+  { id: 0, title: "Checks", icon: MonitorCheck },
+  { id: 1, title: "Key & Language", icon: KeyRound },
+  { id: 2, title: "Documents", icon: FolderPlus },
+  { id: 3, title: "Desktop", icon: Settings },
 ];
 
 export const OnboardingModal: React.FC = () => {
-  const {
-    onboardingOpen,
-    setOnboardingOpen,
-    snapshot,
-    setTheme,
-    refreshSnapshot,
-    pushToast,
-  } = useJarvis();
+  const { onboardingOpen, setOnboardingOpen, snapshot, refreshSnapshot, pushToast } = useJarvis();
 
   const [step, setStep] = useState(0);
   const [env, setEnv] = useState<EnvCheckData>({});
@@ -84,40 +74,13 @@ export const OnboardingModal: React.FC = () => {
       await api("/api/onboarding/complete", { method: "POST" });
       await refreshSnapshot();
       setOnboardingOpen(false);
-      pushToast("JARVIS Studio setup complete!", "success");
+      pushToast("Setup complete.", "success");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Failed to complete setup", "error");
     } finally {
       setBusy(false);
     }
   };
-
-  const themes: Array<{ id: StudioTheme; name: string; swatch: string; desc: string }> = [
-    {
-      id: "cyan",
-      name: "CYAN",
-      swatch: "linear-gradient(135deg,#05080C,#3FD8F0)",
-      desc: "Default JARVIS HUD (#3FD8F0)",
-    },
-    {
-      id: "blue",
-      name: "BLUE",
-      swatch: "linear-gradient(135deg,#030B18,#2E9BFF)",
-      desc: "Deep Ocean Vector (#2E9BFF)",
-    },
-    {
-      id: "ember",
-      name: "EMBER",
-      swatch: "linear-gradient(135deg,#0A0E12,#F0A060)",
-      desc: "Amber Thermal Ops (#F0A060)",
-    },
-    {
-      id: "ice",
-      name: "ICE",
-      swatch: "linear-gradient(135deg,#07080A,#D9E4EC)",
-      desc: "High-Contrast Mono (#D9E4EC)",
-    },
-  ];
 
   return (
     <AnimatePresence>
@@ -129,37 +92,33 @@ export const OnboardingModal: React.FC = () => {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="JARVIS First-Run Setup Wizard"
+          aria-label="Setup assistant"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 8 }}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 8 }}
-            className="studio-card w-full max-w-2xl overflow-hidden rounded-2xl"
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.14 }}
+            className="card w-full max-w-xl overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-4">
-              <div className="flex items-center gap-2.5">
-                <ShieldCheck className="h-5 w-5 text-[var(--accent)]" />
-                <div>
-                  <h2 className="text-base font-semibold text-[var(--text-primary)]">
-                    JARVIS Control Studio Setup
-                  </h2>
-                  <p className="text-xs text-[var(--text-secondary)]">
-                    Step {step + 1} of 4 — Configure runtime, keys, docs & desktop launch
-                  </p>
-                </div>
+            <div className="flex items-center justify-between border-b border-[var(--border)] px-5 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-[var(--text)]">Setup</h2>
+                <p className="text-xs text-[var(--muted)]">
+                  Step {step + 1} of {STEPS.length}
+                </p>
               </div>
               <button
                 type="button"
                 onClick={() => setOnboardingOpen(false)}
-                aria-label="Close setup wizard"
-                className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-card-hover)] hover:text-[var(--text-primary)]"
+                aria-label="Close setup"
+                className="btn btn-ghost p-1.5"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
-            <div className="flex border-b border-[var(--border-subtle)] bg-[var(--bg-input)] px-5 py-2.5">
+            <div className="flex gap-1 border-b border-[var(--border)] bg-[var(--input-bg)] px-4 py-2">
               {STEPS.map((s) => {
                 const Icon = s.icon;
                 const active = s.id === step;
@@ -169,12 +128,12 @@ export const OnboardingModal: React.FC = () => {
                     key={s.id}
                     type="button"
                     onClick={() => setStep(s.id)}
-                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-medium transition-colors ${
+                    className={`flex flex-1 items-center justify-center gap-1.5 rounded-[var(--radius-sm)] py-1.5 text-xs font-medium transition-colors ${
                       active
-                        ? "bg-[var(--accent-glow)] text-[var(--accent)]"
+                        ? "bg-[var(--accent-soft)] text-[var(--accent-hi)]"
                         : done
                         ? "text-[var(--ok)]"
-                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                        : "text-[var(--muted)] hover:text-[var(--text)]"
                     }`}
                   >
                     <Icon className="h-3.5 w-3.5" />
@@ -184,82 +143,66 @@ export const OnboardingModal: React.FC = () => {
               })}
             </div>
 
-            <div className="min-h-[270px] p-5">
+            <div className="min-h-[240px] p-5">
               {step === 0 && (
-                <div className="space-y-3">
-                  <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                    Local Environment Preflight
-                  </h3>
-                  <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                    {[
-                      {
-                        label: "Python Runtime",
-                        val: env.python_version ?? "Checking...",
-                        ok: Boolean(env.python_ok),
-                      },
-                      {
-                        label: "Disk Space",
-                        val: env.free_disk_gb !== undefined ? `${env.free_disk_gb} GB free` : "--",
-                        ok: (env.free_disk_gb ?? 0) > 1,
-                      },
-                      {
-                        label: "FFmpeg Audio/Media",
-                        val: env.ffmpeg_found ? "Installed" : "Not detected",
-                        ok: Boolean(env.ffmpeg_found),
-                      },
-                      {
-                        label: "Ollama Offline Brain",
-                        val: env.ollama_daemon_ok
-                          ? `Ready (${env.ollama_model ?? "qwen2.5:3b"})`
-                          : "Offline / Optional",
-                        ok: Boolean(env.ollama_daemon_ok),
-                      },
-                    ].map((item) => (
-                      <div
-                        key={item.label}
-                        className="flex items-center justify-between rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3"
-                      >
-                        <div>
-                          <div className="text-xs font-semibold text-[var(--text-primary)]">
-                            {item.label}
-                          </div>
-                          <div className="text-[11px] text-[var(--text-secondary)]">
-                            {item.val}
-                          </div>
-                        </div>
-                        <span
-                          className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
-                            item.ok
-                              ? "bg-emerald-500/15 text-[var(--ok)]"
-                              : "bg-amber-500/15 text-[var(--warn)]"
-                          }`}
-                        >
-                          {item.ok ? "Ready" : "Check"}
-                        </span>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  {[
+                    {
+                      label: "Python",
+                      val: env.python_version ?? "Checking...",
+                      ok: Boolean(env.python_ok),
+                    },
+                    {
+                      label: "Disk space",
+                      val: env.free_disk_gb !== undefined ? `${env.free_disk_gb} GB free` : "--",
+                      ok: (env.free_disk_gb ?? 0) > 1,
+                    },
+                    {
+                      label: "FFmpeg",
+                      val: env.ffmpeg_found ? "Installed" : "Not found",
+                      ok: Boolean(env.ffmpeg_found),
+                    },
+                    {
+                      label: "Ollama",
+                      val: env.ollama_daemon_ok
+                        ? env.ollama_model
+                          ? `Ready (${env.ollama_model})`
+                          : "Ready"
+                        : "Not running",
+                      ok: Boolean(env.ollama_daemon_ok),
+                    },
+                  ].map((item) => (
+                    <div
+                      key={item.label}
+                      className="flex items-center justify-between rounded-[var(--radius-sm)] border border-[var(--border)] bg-[var(--input-bg)] p-3"
+                    >
+                      <div>
+                        <div className="text-xs font-medium text-[var(--text)]">{item.label}</div>
+                        <div className="text-xs text-[var(--muted)]">{item.val}</div>
                       </div>
-                    ))}
-                  </div>
+                      <span className={`badge ${item.ok ? "ok" : "warn"}`}>
+                        {item.ok ? "Ready" : "Check"}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               )}
 
               {step === 1 && (
                 <div className="space-y-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                      Gemini Live Key (Windows DPAPI Encrypted) & Language
-                    </h3>
-                    <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      Current status: {snapshot.has_gemini_api_key ? "Key Configured" : "Missing"}{" "}
-                      ({snapshot.gemini_key_source})
-                    </p>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    API key: {snapshot.has_gemini_api_key ? "Configured" : "Missing"}
+                    {snapshot.gemini_key_source && snapshot.gemini_key_source !== "missing"
+                      ? ` (${snapshot.gemini_key_source})`
+                      : ""}
                   </div>
                   <div className="flex gap-2">
                     <input
                       type="password"
                       value={apiKeyInput}
                       onChange={(e) => setApiKeyInput(e.target.value)}
-                      placeholder="Paste GEMINI_API_KEY to store in Windows DPAPI..."
-                      className="studio-input flex-1"
+                      placeholder="Paste GEMINI_API_KEY"
+                      className="input flex-1"
                     />
                     <button
                       type="button"
@@ -273,7 +216,7 @@ export const OnboardingModal: React.FC = () => {
                           });
                           setApiKeyInput("");
                           await refreshSnapshot();
-                          pushToast("GEMINI_API_KEY encrypted with Windows DPAPI.", "success");
+                          pushToast("API key saved.", "success");
                         } catch (err) {
                           pushToast(
                             err instanceof Error ? err.message : "Failed to save key",
@@ -283,40 +226,34 @@ export const OnboardingModal: React.FC = () => {
                           setBusy(false);
                         }
                       }}
-                      className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-50"
+                      className="btn btn-primary"
                     >
-                      Save Key
+                      Save
                     </button>
                   </div>
 
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-[var(--text-secondary)]">
-                      Preferred Conversation Language
-                    </div>
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-[var(--text-secondary)]">Language</div>
                     <div className="flex gap-2">
-                      {["adaptive", "english", "tamil"].map((m) => (
+                      {[
+                        { id: "adaptive", label: "Adaptive" },
+                        { id: "english", label: "English" },
+                        { id: "tamil", label: "Tanglish" },
+                      ].map((m) => (
                         <button
-                          key={m}
+                          key={m.id}
                           type="button"
                           onClick={async () => {
-                            setLangMode(m);
+                            setLangMode(m.id);
                             await api("/api/settings", {
                               method: "PATCH",
-                              body: { brain: { language_mode: m } },
+                              body: { brain: { language_mode: m.id } },
                             });
                             await refreshSnapshot();
                           }}
-                          className={`flex-1 rounded-xl border py-2 text-xs font-semibold capitalize transition-colors ${
-                            langMode === m
-                              ? "border-[var(--accent)] bg-[var(--accent-glow)] text-[var(--accent)]"
-                              : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]"
-                          }`}
+                          className={`btn flex-1 ${langMode === m.id ? "btn-primary" : ""}`}
                         >
-                          {m === "adaptive"
-                            ? "Adaptive (EN + Tanglish)"
-                            : m === "tamil"
-                              ? "Tanglish"
-                              : m}
+                          {m.label}
                         </button>
                       ))}
                     </div>
@@ -326,22 +263,17 @@ export const OnboardingModal: React.FC = () => {
 
               {step === 2 && (
                 <div className="space-y-4">
-                  <div>
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                      Index Local Documents for Offline + Live RAG
-                    </h3>
-                    <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                      Indexed right now: {snapshot.rag_stats.doc_count} docs (
-                      {snapshot.rag_stats.chunk_count} chunks)
-                    </p>
+                  <div className="text-xs text-[var(--text-secondary)]">
+                    Indexed: {snapshot.rag_stats.doc_count} docs ({snapshot.rag_stats.chunk_count}{" "}
+                    chunks)
                   </div>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       value={ragFolder}
                       onChange={(e) => setRagFolder(e.target.value)}
-                      placeholder="Folder inside allowed roots (e.g. docs)"
-                      className="studio-input flex-1"
+                      placeholder="Folder path (e.g. docs)"
+                      className="input flex-1"
                     />
                     <button
                       type="button"
@@ -367,55 +299,16 @@ export const OnboardingModal: React.FC = () => {
                           setBusy(false);
                         }
                       }}
-                      className="rounded-xl bg-[var(--accent)] px-3.5 py-2 text-xs font-semibold text-[var(--accent-contrast)] disabled:opacity-50"
+                      className="btn btn-primary"
                     >
-                      Index Now
+                      Index
                     </button>
                   </div>
-                  <p className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] p-3 text-xs text-[var(--text-secondary)]">
-                    PathGuard enforces strict workspace sandboxing. Only folders in{" "}
-                    <strong>Allowed Roots</strong> can be indexed or read.
-                  </p>
                 </div>
               )}
 
               {step === 3 && (
-                <div className="space-y-4">
-                  <div className="space-y-2">
-                    <h3 className="text-sm font-semibold text-[var(--text-primary)]">
-                      Choose Your Studio Theme
-                    </h3>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-                      {themes.map((t) => {
-                        const active = snapshot.theme === t.id;
-                        return (
-                          <button
-                            key={t.id}
-                            type="button"
-                            onClick={() => void setTheme(t.id)}
-                            className={`rounded-xl border p-3 text-left transition-all ${
-                              active
-                                ? "border-[var(--accent)] bg-[var(--accent-glow)]"
-                                : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-accent)]"
-                            }`}
-                          >
-                            <div
-                              className="mb-2 h-6 w-full rounded-md"
-                              style={{ background: t.swatch }}
-                            />
-                            <div className="flex items-center justify-between text-xs font-semibold text-[var(--text-primary)]">
-                              <span>{t.name}</span>
-                              {active && <CheckCircle2 className="h-3.5 w-3.5 text-[var(--accent)]" />}
-                            </div>
-                            <p className="mt-0.5 text-[11px] text-[var(--text-secondary)]">
-                              {t.desc}
-                            </p>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  </div>
-
+                <div className="space-y-3">
                   <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
@@ -427,11 +320,9 @@ export const OnboardingModal: React.FC = () => {
                         await loadWizardData();
                         pushToast(res.message || "Shortcuts installed.", "success");
                       }}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-accent)]"
+                      className="btn"
                     >
-                      {onb.desktop_shortcut_exists
-                        ? "Shortcuts Installed ✓"
-                        : "Install Desktop & Start Menu Shortcuts"}
+                      {onb.desktop_shortcut_exists ? "Shortcuts installed" : "Install shortcuts"}
                     </button>
                     <button
                       type="button"
@@ -448,47 +339,45 @@ export const OnboardingModal: React.FC = () => {
                           autostart_enabled: res.autostart_enabled,
                         }));
                         pushToast(
-                          `Windows Autostart ${res.autostart_enabled ? "enabled" : "disabled"}.`
+                          `Autostart ${res.autostart_enabled ? "enabled" : "disabled"}.`
                         );
                       }}
-                      className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-input)] px-3 py-2 text-xs font-medium text-[var(--text-primary)] hover:border-[var(--border-accent)]"
+                      className="btn"
                     >
-                      Autostart at Login: {onb.autostart_enabled ? "ON" : "OFF"}
+                      Autostart: {onb.autostart_enabled ? "On" : "Off"}
                     </button>
                   </div>
                 </div>
               )}
             </div>
 
-            <div className="flex items-center justify-between border-t border-[var(--border-subtle)] px-5 py-3.5">
+            <div className="flex items-center justify-between border-t border-[var(--border)] px-5 py-3.5">
               <button
                 type="button"
                 disabled={step === 0}
                 onClick={() => setStep((s) => Math.max(0, s - 1))}
-                className="rounded-xl border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] disabled:opacity-40"
+                className="btn"
               >
                 Back
               </button>
-              <div className="flex items-center gap-2">
-                {step < 3 ? (
-                  <button
-                    type="button"
-                    onClick={() => setStep((s) => Math.min(3, s + 1))}
-                    className="rounded-xl bg-[var(--accent)] px-4 py-1.5 text-xs font-semibold text-[var(--accent-contrast)]"
-                  >
-                    Next Step
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void finishWizard()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-[var(--ok)] px-4 py-1.5 text-xs font-semibold text-slate-950"
-                  >
-                    <Rocket className="h-3.5 w-3.5" /> Launch Studio
-                  </button>
-                )}
-              </div>
+              {step < STEPS.length - 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setStep((s) => Math.min(STEPS.length - 1, s + 1))}
+                  className="btn btn-primary"
+                >
+                  Next
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void finishWizard()}
+                  className="btn btn-primary"
+                >
+                  <Rocket className="h-3.5 w-3.5" /> Finish
+                </button>
+              )}
             </div>
           </motion.div>
         </motion.div>

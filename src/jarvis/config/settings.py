@@ -277,6 +277,7 @@ _DEFAULT_OFFLINE_TOOLS: list[str] = [
     "remember_fact",
     "forget_memory",
     "set_incognito_mode",
+    "gui_control",
 ]
 
 
@@ -384,8 +385,9 @@ class WebPanelConfig(BaseModel):
     auto_open_app_window: bool = False
     telemetry_interval_seconds: float = Field(default=2.0, ge=0.5, le=30.0)
     max_log_lines: int = Field(default=250, ge=50, le=2000)
-    theme: Literal["cyan", "blue", "ember", "ice"] = "cyan"
+    theme: Literal["cyan", "blue", "ember", "ice"] = "ember"
     reduced_motion: bool = False
+    hud_sfx_enabled: bool = False
     sidebar_collapsed: bool = False
     developer_mode: bool = False
     safety_preset: Literal["strict", "balanced", "autonomous"] = "autonomous"
@@ -393,7 +395,7 @@ class WebPanelConfig(BaseModel):
     @field_validator("theme", mode="before")
     @classmethod
     def _normalize_legacy_theme(cls, value: Any) -> Any:
-        raw = str(value or "cyan").strip().lower()
+        raw = str(value or "ember").strip().lower()
         if raw in {"obsidian", "onyx_slate", "arc_cyan", "daylight"}:
             return "cyan"
         return raw

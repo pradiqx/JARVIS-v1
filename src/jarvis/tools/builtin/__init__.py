@@ -65,6 +65,7 @@ from jarvis.tools.builtin.files_clipboard import (
     WindowsFileOpsBackend,
     WriteTextFileTool,
 )
+from jarvis.tools.builtin.gui_control import GuiControlAction, GuiControlArgs, GuiControlTool
 from jarvis.tools.builtin.productivity import (
     AddReminderTool,
     AlertRecord,
@@ -133,6 +134,7 @@ if TYPE_CHECKING:
     from jarvis.memory.memory_manager import MemoryManager
     from jarvis.rag.workspace import RagWorkspaceManager
     from jarvis.tools.registry import ToolRegistry
+    from jarvis.web.gui_controller import GuiAutonomousController
     from jarvis.workflows.engine import WorkflowEngine
 
 
@@ -158,6 +160,7 @@ def register_default_tools(
     ocr_backend: WinRtOcrBackend | None = None,
     workflow_engine: WorkflowEngine | None = None,
     rag_manager: RagWorkspaceManager | None = None,
+    gui_controller: GuiAutonomousController | None = None,
 ) -> ProductivityStore:
     """Register all built-in Inch 6-20 tools if absent."""
     store = productivity_store or ProductivityStore(settings.db_path)
@@ -262,6 +265,8 @@ def register_default_tools(
                 ManageDocumentsTool(rag_manager=rag_manager),
             ]
         )
+    if gui_controller is not None:
+        defaults.append(GuiControlTool(controller=gui_controller))
     for tool in defaults:
         if registry.get(tool.name) is None:
             registry.register(tool)
@@ -300,6 +305,9 @@ __all__ = [
     "GetSystemStatusTool",
     "GetUIInfoTool",
     "GetWeatherTool",
+    "GuiControlAction",
+    "GuiControlArgs",
+    "GuiControlTool",
     "InspectUIControlsTool",
     "ListDirectoryTool",
     "ListRunningAppsTool",

@@ -1,72 +1,40 @@
-import React, { useEffect, useId, useRef, useState } from "react";
-import { animate, svg } from "animejs";
+import React, { useId, useState } from "react";
 import type { AuditDayPoint, AuditHourPoint } from "../types";
 
-export function spawnBurst(x: number, y: number, color = "var(--signal-hi)") {
-  if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  for (let i = 0; i < 10; i++) {
-    const el = document.createElement("span");
-    el.className = "hud-spark";
-    el.style.left = `${x}px`;
-    el.style.top = `${y}px`;
-    el.style.background = color;
-    document.body.appendChild(el);
-    const angle = (Math.PI * 2 * i) / 10;
-    const dist = 24 + Math.random() * 26;
-    animate(el, {
-      translateX: Math.cos(angle) * dist,
-      translateY: Math.sin(angle) * dist,
-      opacity: [1, 0],
-      scale: [1.2, 0.2],
-      duration: 520,
-      ease: "outCubic",
-      onComplete: () => el.remove(),
-    });
-  }
+import { spawnSparkBurst } from "../utils/hudFx";
+
+export function spawnBurst(x: number, y: number, color?: string) {
+  spawnSparkBurst(x, y, color);
 }
 
 export const MeterBar: React.FC<{
   value: number;
   max?: number;
-  segments?: 24 | 30 | 40;
+  segments?: number;
   warnPct?: number;
   alertPct?: number;
-}> = ({ value, max = 100, segments = 24, warnPct = 72, alertPct = 88 }) => {
+}> = ({ value, max = 100, warnPct = 72, alertPct = 88 }) => {
   const pct = Math.max(0, Math.min(100, (value / Math.max(1, max)) * 100));
-  const litCount = Math.round((pct / 100) * segments);
-  const warnIdx = Math.floor((warnPct / 100) * segments);
-  const alertIdx = Math.floor((alertPct / 100) * segments);
+  const toneClass = pct >= alertPct ? "alert" : pct >= warnPct ? "warn" : "";
 
   return (
-    <div className="hud-meter" role="meter" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
-      {Array.from({ length: segments }).map((_, i) => {
-        if (i >= litCount) return <span key={i} />;
-        const cls = i >= alertIdx ? "alert" : i >= warnIdx ? "warn" : "on";
-        return <span key={i} className={cls} />;
-      })}
+    <div
+      className="meter"
+      role="meter"
+      aria-valuenow={Math.round(pct)}
+      aria-valuemin={0}
+      aria-valuemax={100}
+    >
+      <div className={`meter-fill ${toneClass}`} style={{ width: `${pct}%` }} />
     </div>
   );
 };
 
-export const EcgWave: React.FC<{ energy?: number }> = ({ energy = 0.2 }) => {
-  const amp = 1 + Math.min(1.5, energy * 2);
-  const mid = 20;
-  const p = `M0 ${mid} L38 ${mid} L44 ${mid - 4 * amp} L49 ${mid + 3 * amp} L55 ${
-    mid - 14 * amp
-  } L61 ${mid + 12 * amp} L66 ${mid - 3 * amp} L72 ${mid} L128 ${mid} L134 ${
-    mid - 3 * amp
-  } L139 ${mid + 2 * amp} L145 ${mid - 11 * amp} L151 ${mid + 9 * amp} L156 ${
-    mid - 2 * amp
-  } L162 ${mid} L200 ${mid}`;
-
+export const EcgWave: React.FC<{ energy?: number }> = ({ energy = 0 }) => {
+  const pct = Math.max(0, Math.min(100, Math.round(energy * 100)));
   return (
-    <div className="w-full overflow-hidden border border-[var(--line)] bg-[var(--void)]/60 py-1">
-      <svg viewBox="0 0 200 40" className="h-8 w-[200%] hud-ecg-anim" style={{ animation: "hp-ecg 1.6s linear infinite" }}>
-        <g>
-          <path d={p} fill="none" stroke="var(--signal)" strokeWidth="1.4" />
-          <path d={p} transform="translate(200,0)" fill="none" stroke="var(--signal)" strokeWidth="1.4" />
-        </g>
-      </svg>
+    <div className="meter h-2" aria-label={`Audio level ${pct}%`}>
+      <div className="meter-fill" style={{ width: `${pct}%` }} />
     </div>
   );
 };
@@ -78,25 +46,32 @@ export const SparkArea: React.FC<{
 }> = ({ values, labels, unit = "" }) => {
   const gradId = useId();
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const pts = values.length > 1 ? values : [0, ...values, 1];
+
+  if (!values.length) {
+    return null;
+  }
+
+  const pts = values.length > 1 ? values : [0, values[0]];
   const maxVal = Math.max(1, ...pts);
-  const width = 200;
-  const height = 60;
+  const width = 220;
+  const height = 56;
 
   const coords = pts.map((v, idx) => {
     const x = (idx / Math.max(1, pts.length - 1)) * width;
-    const y = height - 6 - (v / maxVal) * (height - 14);
+    const y = height - 4 - (v / maxVal) * (height - 10);
     return { x, y, v };
   });
 
-  const linePath = coords.map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
+  const linePath = coords
+    .map((c, idx) => `${idx === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+    .join(" ");
   const areaPath = `${linePath} L${width},${height} L0,${height} Z`;
 
   return (
     <div className="relative" data-interactive="true">
       <svg
         viewBox={`0 0 ${width} ${height}`}
-        className="h-14 w-full overflow-visible"
+        className="h-14 w-full"
         onMouseLeave={() => setHoverIdx(null)}
         onMouseMove={(e) => {
           const r = e.currentTarget.getBoundingClientRect();
@@ -107,12 +82,12 @@ export const SparkArea: React.FC<{
       >
         <defs>
           <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="var(--signal)" stopOpacity="0.32" />
-            <stop offset="100%" stopColor="var(--signal)" stopOpacity="0.02" />
+            <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="var(--accent)" stopOpacity="0" />
           </linearGradient>
         </defs>
         <path d={areaPath} fill={`url(#${gradId})`} />
-        <path d={linePath} fill="none" stroke="var(--signal)" strokeWidth="1.5" />
+        <path d={linePath} fill="none" stroke="var(--accent)" strokeWidth="1.75" />
         {hoverIdx !== null && coords[hoverIdx] && (
           <>
             <line
@@ -120,22 +95,17 @@ export const SparkArea: React.FC<{
               y1={0}
               x2={coords[hoverIdx].x}
               y2={height}
-              stroke="var(--signal-dim)"
+              stroke="var(--border-strong)"
               strokeDasharray="2 2"
             />
-            <circle
-              cx={coords[hoverIdx].x}
-              cy={coords[hoverIdx].y}
-              r={3}
-              fill="var(--signal-hi)"
-            />
+            <circle cx={coords[hoverIdx].x} cy={coords[hoverIdx].y} r={3} fill="var(--accent-hi)" />
           </>
         )}
       </svg>
       {hoverIdx !== null && coords[hoverIdx] && (
-        <div className="mt-1 flex items-center justify-between font-mono text-[10px] text-[var(--second)]">
-          <span>{labels?.[hoverIdx] ?? `T-${coords.length - 1 - hoverIdx}`}</span>
-          <span className="tabular font-medium text-[var(--signal-hi)]">
+        <div className="mt-1 flex items-center justify-between font-mono text-[11px] text-[var(--text-secondary)]">
+          <span>{labels?.[hoverIdx] ?? `#${hoverIdx + 1}`}</span>
+          <span className="tabular font-medium text-[var(--text)]">
             {coords[hoverIdx].v}
             {unit}
           </span>
@@ -147,67 +117,55 @@ export const SparkArea: React.FC<{
 
 export const StackedBarChart14d: React.FC<{ days: AuditDayPoint[] }> = ({ days }) => {
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-  const series = days.length
-    ? days
-    : Array.from({ length: 14 }).map((_, i) => ({
-        date: `D${i}`,
-        label: `D-${13 - i}`,
-        safe: 0,
-        confirm: 0,
-        restricted: 0,
-        denied: 0,
-        total: 0,
-      }));
-  const maxTotal = Math.max(4, ...series.map((d) => d.total));
+  if (!days.length) return null;
+
+  const maxTotal = Math.max(1, ...days.map((d) => d.total));
   const chartW = 580;
-  const chartH = 196;
-  const colW = chartW / series.length;
-  const barW = Math.max(14, colW - 10);
+  const chartH = 190;
+  const colW = chartW / days.length;
+  const barW = Math.max(12, colW - 10);
 
   return (
-    <div className="flex h-full flex-col justify-between" data-interactive="true">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 font-mono text-[10px]">
-        <div className="flex items-center gap-3">
-          <span className="inline-flex items-center gap-1.5 text-[var(--text)]">
-            <i className="inline-block h-2 w-2 bg-[var(--signal)]" /> TIER 1 SAFE
+    <div className="flex h-full flex-col gap-2" data-interactive="true">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 rounded-sm bg-[var(--accent)]" /> Safe
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--text)]">
-            <i className="inline-block h-2 w-2 bg-[var(--second)]" /> TIER 2 CONFIRM
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 rounded-sm bg-[var(--text-secondary)]" /> Confirm
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--text)]">
-            <i className="inline-block h-2 w-2 bg-[var(--warn)]" /> TIER 3 / GUARDED
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 rounded-sm bg-[var(--warn)]" /> Restricted
           </span>
-          <span className="inline-flex items-center gap-1.5 text-[var(--text)]">
-            <i className="inline-block h-2 w-2 bg-[var(--alert)]" /> DENIED
+          <span className="inline-flex items-center gap-1.5">
+            <i className="inline-block h-2 w-2 rounded-sm bg-[var(--alert)]" /> Denied
           </span>
         </div>
-        {hoverIdx !== null && series[hoverIdx] ? (
-          <span className="tabular text-[var(--signal-hi)]">
-            {series[hoverIdx].label} · TOTAL {series[hoverIdx].total} (T1 {series[hoverIdx].safe} / T2{" "}
-            {series[hoverIdx].confirm} / T3 {series[hoverIdx].restricted} / DENY{" "}
-            {series[hoverIdx].denied})
+        {hoverIdx !== null && days[hoverIdx] && (
+          <span className="tabular font-mono text-[11px] text-[var(--text)]">
+            {days[hoverIdx].label}: {days[hoverIdx].total} total
+            {days[hoverIdx].denied > 0 ? `, ${days[hoverIdx].denied} denied` : ""}
           </span>
-        ) : (
-          <span className="text-[var(--muted)]">HOVER COLUMN FOR BREAKDOWN</span>
         )}
       </div>
 
       <svg
-        viewBox={`-34 -6 ${chartW + 44} ${chartH + 30}`}
-        className="w-full flex-1"
+        viewBox={`-30 -6 ${chartW + 40} ${chartH + 28}`}
+        className="w-full"
         onMouseLeave={() => setHoverIdx(null)}
       >
-        {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
+        {[0, 0.5, 1].map((frac) => {
           const y = chartH - frac * chartH;
           return (
             <g key={frac}>
-              <line x1={0} y1={y} x2={chartW} y2={y} stroke="var(--grid)" strokeWidth="1" />
+              <line x1={0} y1={y} x2={chartW} y2={y} stroke="var(--border)" strokeWidth="1" />
               <text
                 x={-8}
                 y={y + 3}
                 textAnchor="end"
                 fill="var(--muted)"
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="JetBrains Mono, ui-monospace, monospace"
                 fontSize="9"
               >
                 {Math.round(frac * maxTotal)}
@@ -216,21 +174,16 @@ export const StackedBarChart14d: React.FC<{ days: AuditDayPoint[] }> = ({ days }
           );
         })}
 
-        {series.map((d, idx) => {
+        {days.map((d, idx) => {
           const x = idx * colW + (colW - barW) / 2;
           const unitH = (val: number) => (val / maxTotal) * chartH;
-          const hSafe = unitH(d.safe);
-          const hConf = unitH(d.confirm);
-          const hRest = unitH(d.restricted);
-          const hDeny = unitH(d.denied);
-
           let curY = chartH;
           const segs: Array<{ y: number; h: number; fill: string }> = [];
           for (const [h, fill] of [
-            [hSafe, "var(--signal)"],
-            [hConf, "var(--second)"],
-            [hRest, "var(--warn)"],
-            [hDeny, "var(--alert)"],
+            [unitH(d.safe), "var(--accent)"],
+            [unitH(d.confirm), "var(--text-secondary)"],
+            [unitH(d.restricted), "var(--warn)"],
+            [unitH(d.denied), "var(--alert)"],
           ] as Array<[number, string]>) {
             if (h > 0.5) {
               curY -= h;
@@ -239,29 +192,24 @@ export const StackedBarChart14d: React.FC<{ days: AuditDayPoint[] }> = ({ days }
           }
 
           return (
-            <g
-              key={d.date}
-              onMouseEnter={() => setHoverIdx(idx)}
-              style={{ cursor: "crosshair" }}
-            >
+            <g key={d.date} onMouseEnter={() => setHoverIdx(idx)} style={{ cursor: "default" }}>
               <rect
                 x={idx * colW}
                 y={0}
                 width={colW}
                 height={chartH}
-                fill={hoverIdx === idx ? "rgba(63,216,240,0.06)" : "transparent"}
+                fill={hoverIdx === idx ? "var(--accent-soft)" : "transparent"}
+                rx={4}
               />
-              {d.total === 0 && (
-                <rect x={x} y={chartH - 3} width={barW} height={3} fill="var(--grid)" />
-              )}
               {segs.map((s, si) => (
                 <rect
                   key={si}
                   x={x}
                   y={s.y}
                   width={barW}
-                  height={Math.max(1.5, s.h - 1)}
+                  height={Math.max(2, s.h - 1)}
                   fill={s.fill}
+                  rx={2}
                 />
               ))}
               {idx % 2 === 0 && (
@@ -269,8 +217,8 @@ export const StackedBarChart14d: React.FC<{ days: AuditDayPoint[] }> = ({ days }
                   x={x + barW / 2}
                   y={chartH + 15}
                   textAnchor="middle"
-                  fill={hoverIdx === idx ? "var(--signal-hi)" : "var(--muted)"}
-                  fontFamily="JetBrains Mono, monospace"
+                  fill={hoverIdx === idx ? "var(--text)" : "var(--muted)"}
+                  fontFamily="JetBrains Mono, ui-monospace, monospace"
                   fontSize="8.5"
                 >
                   {d.label}
@@ -285,19 +233,13 @@ export const StackedBarChart14d: React.FC<{ days: AuditDayPoint[] }> = ({ days }
 };
 
 export const HourlyChart24h: React.FC<{ hours: AuditHourPoint[] }> = ({ hours }) => {
-  const series = hours.length
-    ? hours
-    : Array.from({ length: 24 }).map((_, i) => ({
-        hour: `${String(i).padStart(2, "0")}`,
-        allowed: 0,
-        denied: 0,
-      }));
-  const maxY = Math.max(3, ...series.map((h) => h.allowed + h.denied));
+  if (!hours.length) return null;
+  const maxY = Math.max(1, ...hours.map((h) => h.allowed + h.denied));
 
   return (
     <svg viewBox="0 0 480 86" className="h-24 w-full">
-      <line x1={0} y1={70} x2={480} y2={70} stroke="var(--line)" strokeWidth="1" />
-      {series.map((h, idx) => {
+      <line x1={0} y1={70} x2={480} y2={70} stroke="var(--border)" strokeWidth="1" />
+      {hours.map((h, idx) => {
         const x = idx * 20 + 3;
         const tot = h.allowed + h.denied;
         const barH = (tot / maxY) * 60;
@@ -306,23 +248,18 @@ export const HourlyChart24h: React.FC<{ hours: AuditHourPoint[] }> = ({ hours })
         return (
           <g key={h.hour}>
             <title>{`${h.hour}:00 — Allowed ${h.allowed}, Denied ${h.denied}`}</title>
-            {tot === 0 ? (
-              <rect x={x} y={67} width={14} height={3} fill="var(--grid)" />
-            ) : (
-              <>
-                {allowH > 0 && (
-                  <rect x={x} y={70 - allowH} width={14} height={allowH} fill="var(--signal)" />
-                )}
-                {denyH > 0 && (
-                  <rect
-                    x={x}
-                    y={70 - allowH - denyH}
-                    width={14}
-                    height={denyH}
-                    fill="var(--alert)"
-                  />
-                )}
-              </>
+            {allowH > 0 && (
+              <rect x={x} y={70 - allowH} width={14} height={allowH} fill="var(--accent)" rx={2} />
+            )}
+            {denyH > 0 && (
+              <rect
+                x={x}
+                y={70 - allowH - denyH}
+                width={14}
+                height={denyH}
+                fill="var(--alert)"
+                rx={2}
+              />
             )}
             {idx % 4 === 0 && (
               <text
@@ -330,7 +267,7 @@ export const HourlyChart24h: React.FC<{ hours: AuditHourPoint[] }> = ({ hours })
                 y={83}
                 textAnchor="middle"
                 fill="var(--muted)"
-                fontFamily="JetBrains Mono, monospace"
+                fontFamily="JetBrains Mono, ui-monospace, monospace"
                 fontSize="8.5"
               >
                 {h.hour}
@@ -343,103 +280,8 @@ export const HourlyChart24h: React.FC<{ hours: AuditHourPoint[] }> = ({ hours })
   );
 };
 
+/* Compatibility placeholder; SystemsView no longer renders a topology diagram. */
 export const TopologySvg: React.FC<{
-  activeNode: string;
-  reducedMotion: boolean;
-}> = ({ activeNode, reducedMotion }) => {
-  const pktRefs = useRef<Array<SVGCircleElement | null>>([]);
-  const pathRefs = useRef<Array<SVGPathElement | null>>([]);
-
-  useEffect(() => {
-    if (reducedMotion || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    const anims: Array<{ pause?: () => void }> = [];
-    pathRefs.current.forEach((p, idx) => {
-      const dot = pktRefs.current[idx];
-      if (!p || !dot) return;
-      try {
-        const motion = svg.createMotionPath(p);
-        const a = animate(dot, {
-          ...motion,
-          duration: 1800 + idx * 350,
-          loop: true,
-          ease: "linear",
-        });
-        anims.push(a);
-      } catch {
-        /* fallback static dot */
-      }
-    });
-    return () => {
-      anims.forEach((a) => a.pause?.());
-    };
-  }, [reducedMotion]);
-
-  const nodes = [
-    { id: "jarvis_voice", x: 150, y: 36, label: "VOICE ENGINE" },
-    { id: "ollama_local", x: 54, y: 120, label: "OLLAMA" },
-    { id: "tool_engine", x: 150, y: 126, label: "POLICY + TOOLS" },
-    { id: "memory_rag", x: 246, y: 120, label: "MEMORY / RAG" },
-    { id: "mcp_mesh", x: 64, y: 230, label: "MCP · MAIL" },
-    { id: "screen_vision", x: 150, y: 230, label: "VISION" },
-    { id: "browser_cdp", x: 236, y: 230, label: "BROWSER CDP" },
-  ];
-
-  const paths = [
-    "M150,52 L150,110",
-    "M150,82 L54,82 L54,104",
-    "M150,82 L246,82 L246,104",
-    "M150,144 L150,214",
-    "M150,180 L64,180 L64,214",
-    "M150,180 L236,180 L236,214",
-  ];
-
-  return (
-    <svg viewBox="0 0 300 272" className="h-full w-full">
-      {paths.map((d, idx) => (
-        <g key={d}>
-          <path
-            ref={(el) => {
-              pathRefs.current[idx] = el;
-            }}
-            d={d}
-            fill="none"
-            stroke="var(--signal-dim)"
-            strokeWidth="1.2"
-          />
-          <circle
-            ref={(el) => {
-              pktRefs.current[idx] = el;
-            }}
-            r="2.8"
-            fill="var(--signal-hi)"
-          />
-        </g>
-      ))}
-      {nodes.map((n) => {
-        const active = activeNode === n.id;
-        return (
-          <g key={n.id} transform={`translate(${n.x - 42}, ${n.y - 16})`}>
-            <polygon
-              points="0,0 76,0 84,8 84,32 8,32 0,24"
-              fill={active ? "color-mix(in srgb, var(--signal) 22%, var(--glass))" : "var(--glass)"}
-              stroke={active ? "var(--signal)" : "var(--line)"}
-              strokeWidth="1.2"
-            />
-            <text
-              x="42"
-              y="20"
-              textAnchor="middle"
-              fill={active ? "var(--signal-hi)" : "var(--text)"}
-              fontFamily="Chakra Petch, sans-serif"
-              fontSize="8.5"
-              fontWeight="600"
-              letterSpacing="0.08em"
-            >
-              {n.label}
-            </text>
-          </g>
-        );
-      })}
-    </svg>
-  );
-};
+  activeNode?: string;
+  reducedMotion?: boolean;
+}> = () => null;

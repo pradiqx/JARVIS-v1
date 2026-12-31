@@ -1,99 +1,79 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import {
-  Activity,
-  BarChart3,
-  CalendarClock,
-  CheckSquare,
-  Cpu,
-  LayoutGrid,
-  Search,
-  Shield,
-  ShieldAlert,
-  Terminal,
-  X,
-} from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { X } from "lucide-react";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmationModal } from "./components/ConfirmationModal";
-import { MiniOrbPip } from "./components/MiniOrbPip";
+import { GuiAutonomousLayer } from "./components/GuiAutonomousLayer";
 import { OnboardingModal } from "./components/OnboardingModal";
+import { SpatialStage } from "./components/SpatialStage";
+import { TransientResultDock } from "./components/TransientResultDock";
 import { JarvisProvider, useJarvis } from "./store";
-import type { StudioTheme, WorkspaceTabId } from "./types";
-import { ApprovalsView } from "./views/ApprovalsView";
-import { CommandView } from "./views/CommandView";
-import { OverviewView } from "./views/OverviewView";
-import { SchedulesView } from "./views/SchedulesView";
-import { SystemsView } from "./views/SystemsView";
-import { TelemetryView } from "./views/TelemetryView";
+import { BootWipe } from "./utils/hudFx";
+import { hudSfx } from "./utils/hudSfx";
 
-const NAV_TABS: Array<{
-  id: WorkspaceTabId;
-  label: string;
-  icon: React.ComponentType<{ className?: string; strokeWidth?: number }>;
-}> = [
-  { id: "overview", label: "OVERVIEW", icon: LayoutGrid },
-  { id: "systems", label: "SYSTEMS", icon: Cpu },
-  { id: "approvals", label: "APPROVALS", icon: CheckSquare },
-  { id: "command", label: "COMMAND", icon: Terminal },
-  { id: "schedules", label: "SCHEDULES", icon: CalendarClock },
-  { id: "telemetry", label: "TELEMETRY", icon: BarChart3 },
-];
-
-const PALETTES: Array<{ id: StudioTheme; label: string; color: string }> = [
-  { id: "cyan", label: "CYAN", color: "#3FD8F0" },
-  { id: "blue", label: "BLUE", color: "#2E9BFF" },
-  { id: "ember", label: "EMBER", color: "#F0A060" },
-  { id: "ice", label: "ICE", color: "#D9E4EC" },
-];
-
-function useClockString(): { time: string; date: string } {
+function useLiveClock(): { time: string; dateLine: string } {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), 1000);
     return () => window.clearInterval(id);
   }, []);
-  const time = now.toLocaleTimeString([], { hour12: false });
-  const day = now.toLocaleDateString("en-US", { weekday: "short" }).toUpperCase();
-  const num = String(now.getDate()).padStart(2, "0");
-  const mon = now.toLocaleDateString("en-US", { month: "short" }).toUpperCase();
-  const yr = now.getFullYear();
-  return { time, date: `${day} ${num} ${mon} ${yr}` };
+  const hh = String(now.getHours()).padStart(2, "0");
+  const mm = String(now.getMinutes()).padStart(2, "0");
+  const ss = String(now.getSeconds()).padStart(2, "0");
+  const weekday = now.toLocaleDateString("en-US", { weekday: "short" }).toUpperCase();
+  const day = String(now.getDate()).padStart(2, "0");
+  const month = now.toLocaleDateString("en-US", { month: "short" }).toUpperCase();
+  const year = now.getFullYear();
+  return { time: `${hh}:${mm}:${ss}`, dateLine: `${weekday} ${day} ${month} ${year}` };
 }
 
-const HudShell: React.FC = () => {
+function getStateLabel(
+  rawState: string,
+  isOffline: boolean,
+  wsStatus: "connecting" | "live" | "reconnecting"
+): string {
+  if (wsStatus === "reconnecting") return "RECONNECTING";
+  if (isOffline) return "OFFLINE";
+  switch (rawState) {
+    case "listening":
+      return "LISTENING";
+    case "speaking":
+      return "SPEAKING";
+    case "thinking":
+      return "THINKING";
+    case "sleeping":
+    case "warm_standby":
+      return "STANDBY";
+    default:
+      return rawState ? rawState.replace(/_/g, " ").toUpperCase() : "STANDBY";
+  }
+}
+
+const AppShell: React.FC = () => {
   const {
-    activeTab,
-    setActiveTab,
+    loaded,
     snapshot,
     telemetry,
     wsStatus,
-    setTheme,
-    privacyActive,
-    togglePrivacyMode,
     setCommandPaletteOpen,
+    guiState,
+    openPanels,
     toasts,
     dismissToast,
-    wipeKey,
   } = useJarvis();
 
-  const [scale, setScale] = useState(1);
-  const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 768);
-  const navRef = useRef<HTMLElement | null>(null);
-  const btnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
-  const [indStyle, setIndStyle] = useState<{ left: number; width: number }>({ left: 0, width: 0 });
-  const clk = useClockString();
+  const clock = useLiveClock();
+  const pendingCount = snapshot.pending_confirmations?.length ?? 0;
+  const stateLabel = loaded
+    ? getStateLabel(snapshot.state, snapshot.is_offline, wsStatus)
+    : wsStatus === "reconnecting"
+    ? "RECONNECTING"
+    : "INITIALIZING";
+
+  const hasUptime = Boolean(telemetry.uptime && telemetry.uptime !== "--");
+  const modeLabel = snapshot.is_offline ? "LOCAL NODE" : loaded ? "CLOUD LINK" : "";
 
   useEffect(() => {
-    const onResize = () => {
-      const mobile = window.innerWidth <= 768;
-      setIsMobile(mobile);
-      if (!mobile) {
-        const s = Math.min(window.innerWidth / 1440, window.innerHeight / 900);
-        setScale(Math.max(0.45, s));
-      }
-    };
-    onResize();
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
+    hudSfx.bootLock();
   }, []);
 
   useEffect(() => {
@@ -107,266 +87,148 @@ const HudShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [setCommandPaletteOpen]);
 
-  useLayoutEffect(() => {
-    const btn = btnRefs.current[activeTab];
-    const navEl = navRef.current;
-    if (btn && navEl) {
-      setIndStyle({ left: btn.offsetLeft, width: btn.offsetWidth });
-    }
-  }, [activeTab, isMobile, snapshot.pending_confirmations?.length]);
-
-  const pendingCount = snapshot.pending_confirmations?.length ?? 0;
-
-  const renderActiveView = (mobileView: boolean) => {
-    switch (activeTab) {
-      case "overview":
-        return <OverviewView mobile={mobileView} />;
-      case "systems":
-        return <SystemsView mobile={mobileView} />;
-      case "approvals":
-        return <ApprovalsView mobile={mobileView} />;
-      case "command":
-        return <CommandView mobile={mobileView} />;
-      case "schedules":
-        return <SchedulesView mobile={mobileView} />;
-      case "telemetry":
-        return <TelemetryView mobile={mobileView} />;
-    }
-  };
+  const hideModal = openPanels.includes("approvals") || pendingCount > 0;
 
   return (
-    <>
-      {/* Desktop Scaled 1440x900 HUD Stage */}
-      {!isMobile && (
-        <div className="hud-stage">
-          <div
-            className="hud-desk hud-gridbg"
-            style={{ transform: `scale(${scale})` }}
-          >
-            <div className="hud-spot" />
-            {wipeKey > 0 && <div key={wipeKey} className="hud-wipe" />}
+    <div className="relative min-h-screen flex flex-col bg-[var(--void)] text-[var(--text)]">
+      {/* Blueprint grid + soft central ambient radial glow */}
+      <BootWipe />
+      <div className="hud-grid-bg" aria-hidden="true" />
+      <div className={`hud-spot ${pendingCount > 0 ? "is-alert" : ""}`} aria-hidden="true" />
 
-            {/* Topbar (60px) */}
-            <header className="hud-topbar">
-              <div className="hud-brand">
-                <span className="hud-brand-title">JARVIS OS</span>
-                <span className="hud-brand-sub">
-                  <span className="hud-dot-pulse" />
-                  {snapshot.is_offline
-                    ? "LOCAL OLLAMA"
-                    : `${snapshot.tools_count} TOOLS · ${wsStatus.toUpperCase()}`}
-                </span>
-              </div>
+      {/* Outer HUD viewport corner frame ticks */}
+      <div className="fc-l tl" aria-hidden="true" />
+      <div className="fc-l tr" aria-hidden="true" />
+      <div className="fc-l bl" aria-hidden="true" />
+      <div className="fc-l br" aria-hidden="true" />
 
-              <nav ref={navRef} className="hud-nav" aria-label="Primary HUD Navigation">
-                {NAV_TABS.map((t) => {
-                  const Icon = t.icon;
-                  const active = activeTab === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      ref={(el) => {
-                        btnRefs.current[t.id] = el;
-                      }}
-                      type="button"
-                      title={t.label}
-                      onClick={() => setActiveTab(t.id)}
-                      className={`hud-nv ${active ? "on" : ""}`}
-                    >
-                      <Icon className="h-3.5 w-3.5" strokeWidth={1.35} />
-                      <span>{t.label}</span>
-                      {t.id === "approvals" && pendingCount > 0 && (
-                        <span className="hud-badge">{pendingCount}</span>
-                      )}
-                    </button>
-                  );
-                })}
-                <div className="hud-nv-ind" style={{ left: indStyle.left, width: indStyle.width }} />
-              </nav>
-
-              <div className="hud-tbr">
-                <div className="hud-pal" role="group" aria-label="HUD Palette Selector">
-                  {PALETTES.map((p) => {
-                    const active = snapshot.theme === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => void setTheme(p.id)}
-                        className={`hud-pc ${active ? "on" : ""}`}
-                      >
-                        <span className="hud-pc-swatch" style={{ background: p.color }} />
-                        {p.label}
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setCommandPaletteOpen(true)}
-                    title="Quick Search (Ctrl+K)"
-                    className="hud-btn"
-                  >
-                    <Search className="h-3 w-3" /> K
-                  </button>
-                  <MiniOrbPip />
-                  <button
-                    type="button"
-                    onClick={() => void togglePrivacyMode()}
-                    title="Toggle Privacy Mode"
-                    className={`hud-btn ${privacyActive ? "danger" : ""}`}
-                  >
-                    {privacyActive ? (
-                      <ShieldAlert className="h-3 w-3" />
-                    ) : (
-                      <Shield className="h-3 w-3" />
-                    )}
-                    {privacyActive ? "PRIVACY" : "SAFE"}
-                  </button>
-                </div>
-
-                <div className="hud-clk">
-                  <div className="hud-clk-time">{clk.time}</div>
-                  <div className="hud-clk-date">{clk.date}</div>
-                </div>
-              </div>
-            </header>
-
-            {/* Active HUD Page inside 1440x900 Stage */}
-            <main className="relative h-full w-full">{renderActiveView(false)}</main>
-
-            {/* Bottom L-Brackets & Status Rails */}
-            <i className="hud-fcl bl" />
-            <i className="hud-fcl br" />
-            <footer className="hud-foot l">
-              <span>{activeTab.toUpperCase()}</span>
-              <span>UPTIME {telemetry.uptime}</span>
-            </footer>
-            <footer className="hud-foot r">
-              <span>{snapshot.tools_count} TOOLS · {snapshot.mcp_connected} MCP</span>
-              <span>LOCAL NODE</span>
-            </footer>
+      {/* Ultra-minimal tabless hairline topbar */}
+      <header className="fixed top-0 left-0 right-0 z-30 h-14 border-b border-[var(--line)] bg-[color-mix(in_srgb,var(--void)_84%,transparent)] backdrop-blur-sm">
+        <div className="flex h-full w-full items-center justify-between gap-4 px-6 sm:px-8">
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="status-dot" aria-hidden="true" />
+            <div className="flex items-baseline gap-3">
+              <span className="font-hud text-[13px] font-semibold tracking-[0.22em] text-[var(--text)]">
+                J.A.R.V.I.S.
+              </span>
+              <span
+                className={`font-data text-[10px] tracking-[0.14em] whitespace-nowrap ${
+                  pendingCount > 0
+                    ? "text-[var(--warn)]"
+                    : snapshot.is_offline
+                    ? "text-[var(--alert)]"
+                    : "text-[var(--signal)]"
+                }`}
+              >
+                {pendingCount > 0 ? (
+                  <>
+                    <span className="hidden sm:inline">ACTION REQUIRED ({pendingCount})</span>
+                    <span className="sm:hidden">{pendingCount} PENDING</span>
+                  </>
+                ) : (
+                  stateLabel
+                )}
+              </span>
+            </div>
           </div>
-        </div>
-      )}
 
-      {/* Mobile Stacked View (<=768px) */}
-      {isMobile && (
-        <div className="hud-mob relative">
-          <i className="hud-fcl tl" />
-          <i className="hud-fcl tr" />
-          {wipeKey > 0 && <div key={wipeKey} className="hud-wipe" />}
-
-          <header className="mb-3 flex items-center justify-between border-b border-[var(--line)] pb-2.5">
-            <div>
-              <div className="hud-brand-title">JARVIS OS</div>
-              <div className="font-mono text-[9.5px] text-[var(--signal)]">
-                <Activity className="mr-1 inline h-3 w-3" />
-                VOICE READY · {clk.time}
+          <div className="flex shrink-0 items-center gap-4">
+            {guiState.paused && (
+              <span
+                className="badge warn"
+                data-jarvis-id="badge-gui-paused"
+                data-jarvis-label="GUI control paused"
+              >
+                GUI PAUSED
+              </span>
+            )}
+            <div className="text-right leading-tight">
+              <div className="font-data tabular text-[15px] font-medium tracking-[0.06em] text-[var(--text)]">
+                {clock.time}
+              </div>
+              <div className="font-data text-[9px] tracking-[0.14em] text-[var(--muted)]">
+                {clock.dateLine}
               </div>
             </div>
-            <div className="flex gap-1.5">
-              <button
-                type="button"
-                className="hud-btn"
-                onClick={() => setCommandPaletteOpen(true)}
-              >
-                <Search className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                className={`hud-btn ${privacyActive ? "danger" : ""}`}
-                onClick={() => void togglePrivacyMode()}
-              >
-                <Shield className="h-3 w-3" />
-              </button>
-            </div>
-          </header>
-
-          {/* 4-column Palette Switcher */}
-          <div className="mb-2 grid grid-cols-4 gap-1">
-            {PALETTES.map((p) => (
-              <button
-                key={p.id}
-                type="button"
-                aria-pressed={snapshot.theme === p.id}
-                onClick={() => void setTheme(p.id)}
-                className={`hud-pc justify-center py-2 ${snapshot.theme === p.id ? "on" : ""}`}
-              >
-                <span className="hud-pc-swatch" style={{ background: p.color }} />
-                {p.label}
-              </button>
-            ))}
           </div>
-
-          {/* Scrollable Tab Strip */}
-          <div className="mb-3 flex gap-1 overflow-x-auto border-b border-[var(--line)] pb-2">
-            {NAV_TABS.map((t) => {
-              const Icon = t.icon;
-              const active = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => setActiveTab(t.id)}
-                  className={`hud-btn shrink-0 ${active ? "primary" : ""}`}
-                >
-                  <Icon className="h-3 w-3" /> {t.label}
-                  {t.id === "approvals" && pendingCount > 0 && ` (${pendingCount})`}
-                </button>
-              );
-            })}
-          </div>
-
-          <main>{renderActiveView(true)}</main>
-
-          <footer className="mt-4 flex justify-between border-t border-[var(--line)] pt-2 font-mono text-[9.5px] text-[var(--muted)]">
-            <span>{activeTab.toUpperCase()}</span>
-            <span>UPTIME {telemetry.uptime} • LOCAL NODE</span>
-          </footer>
         </div>
-      )}
+      </header>
 
-      {/* HUD Overlays & Safety Modals */}
-      {activeTab !== "approvals" && <ConfirmationModal />}
-      <OnboardingModal />
+      {/* Main Spatial Multi-Panel Holographic Stage */}
+      <main className="relative z-10 flex-1 w-full pt-14 pb-9 px-4 sm:px-8 flex flex-col min-w-0">
+        <SpatialStage transientSlot={<TransientResultDock />} />
+      </main>
+
+      {/* Bottom real-data hairline readout rails inside outer corner frame ticks */}
+      <footer
+        className="fixed bottom-0 left-0 right-0 z-20 h-7 pointer-events-none flex items-center justify-between px-10 sm:px-11 font-data text-[9px] tracking-[0.14em] uppercase text-[var(--muted)]"
+        aria-hidden="true"
+      >
+        <div className="flex items-center gap-4">
+          <span>{openPanels.length > 0 ? `${openPanels.length} ACTIVE` : "STANDBY"}</span>
+          {hasUptime && <span>UPTIME {telemetry.uptime}</span>}
+        </div>
+        <div className="flex items-center gap-4">
+          {snapshot.tools_count > 0 && <span>{snapshot.tools_count} TOOLS</span>}
+          {modeLabel && <span>{modeLabel}</span>}
+        </div>
+      </footer>
+
       <CommandPalette />
+      {!hideModal && <ConfirmationModal />}
+      <OnboardingModal />
+      <GuiAutonomousLayer />
 
-      {/* Toast Stack */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-1.5" aria-live="polite">
-        {toasts.map((toast) => (
-          <div
-            key={toast.id}
-            className="flex items-center gap-2 border px-3 py-2 font-mono text-xs"
-            style={{
-              background: "var(--glass)",
-              borderColor:
-                toast.level === "error"
-                  ? "var(--alert)"
-                  : toast.level === "warning"
-                  ? "var(--warn)"
-                  : "var(--signal)",
-              color: "var(--text)",
-            }}
-          >
-            <span>{toast.message}</span>
-            <button type="button" onClick={() => dismissToast(toast.id)}>
-              <X className="h-3 w-3 text-[var(--muted)]" />
-            </button>
-          </div>
-        ))}
-      </div>
-    </>
+      {/* Chamfered Toast Notifications */}
+      {toasts.length > 0 && (
+        <div
+          className="fixed bottom-9 right-6 z-50 flex flex-col gap-2 max-w-sm"
+          role="status"
+          aria-live="polite"
+        >
+          {toasts.map((t) => {
+            const borderColor =
+              t.level === "error"
+                ? "var(--alert)"
+                : t.level === "warning"
+                ? "var(--warn)"
+                : t.level === "success"
+                ? "var(--second)"
+                : "var(--signal)";
+            return (
+              <div
+                key={t.id}
+                className="flex items-start justify-between gap-3 border bg-[color-mix(in_srgb,var(--glass)_96%,transparent)] backdrop-blur-sm px-3.5 py-2.5 text-xs text-[var(--text)]"
+                style={{
+                  borderColor,
+                  clipPath:
+                    "polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 8px 100%, 0 calc(100% - 8px))",
+                }}
+              >
+                <span className="break-words leading-relaxed">{t.message}</span>
+                <button
+                  type="button"
+                  onClick={() => dismissToast(t.id)}
+                  aria-label="Dismiss notification"
+                  className="text-[var(--muted)] hover:text-[var(--text)] shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 };
 
-export default function App() {
+export function App() {
   return (
     <JarvisProvider>
-      <HudShell />
+      <AppShell />
     </JarvisProvider>
   );
 }
+
+export default App;

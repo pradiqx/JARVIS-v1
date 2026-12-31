@@ -6,40 +6,46 @@ interface DocPipApi {
   requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
 }
 
+const TONE_HEX = {
+  active: "#F0A060",
+  sleeping: "#8C8073",
+  warning: "#FFD166",
+  error: "#FF4D3D",
+} as const;
+
 export const MiniOrbPip: React.FC = () => {
-  const { snapshot, audioIn, audioOut, sessionAction, pushToast } = useJarvis();
+  const { snapshot, statusTone, audioIn, audioOut, sessionAction, pushToast } = useJarvis();
   const pipWindowRef = useRef<Window | null>(null);
   const [pipOpen, setPipOpen] = useState(false);
 
   const renderPipDom = (win: Window) => {
     const doc = win.document;
     const isSleeping = snapshot.state === "sleeping";
-    const statusText = snapshot.muted ? "MUTED" : snapshot.state.toUpperCase();
+    const statusText = snapshot.muted
+      ? "Muted"
+      : snapshot.state.charAt(0).toUpperCase() + snapshot.state.slice(1).replace(/_/g, " ");
     const energy = Math.min(100, Math.round(Math.max(audioIn, audioOut) * 100));
-
-    const root = doc.getElementById("jarvis-pip-root");
-    if (!root) return;
+    const accent = snapshot.muted ? TONE_HEX.error : TONE_HEX[statusTone];
 
     const badgeEl = doc.getElementById("jarvis-pip-state");
     const meterEl = doc.getElementById("jarvis-pip-meter");
     const wakeBtn = doc.getElementById("jarvis-pip-wake") as HTMLButtonElement | null;
     const muteBtn = doc.getElementById("jarvis-pip-mute") as HTMLButtonElement | null;
-    const ringEl = doc.getElementById("jarvis-pip-ring");
+    const dotEl = doc.getElementById("jarvis-pip-dot");
 
-    if (badgeEl) badgeEl.textContent = statusText;
-    if (meterEl) meterEl.style.width = `${Math.max(8, energy)}%`;
-    if (wakeBtn) wakeBtn.textContent = isSleeping ? "Wake JARVIS" : "Sleep";
-    if (muteBtn) muteBtn.textContent = snapshot.muted ? "Unmute Mic" : "Mute Mic";
-    if (ringEl) {
-      const color = snapshot.muted
-        ? "#ff5252"
-        : isSleeping
-        ? "#38bdf8"
-        : snapshot.state === "speaking"
-        ? "#b388ff"
-        : "#00e5ff";
-      ringEl.style.borderColor = color;
-      ringEl.style.boxShadow = `0 0 ${14 + Math.round(energy * 0.25)}px ${color}`;
+    if (badgeEl) {
+      badgeEl.textContent = statusText;
+      badgeEl.style.color = accent;
+    }
+    if (meterEl) {
+      meterEl.style.width = `${Math.max(2, energy)}%`;
+      meterEl.style.background = accent;
+    }
+    if (wakeBtn) wakeBtn.textContent = isSleeping ? "Wake" : "Sleep";
+    if (muteBtn) muteBtn.textContent = snapshot.muted ? "Unmute" : "Mute";
+    if (dotEl) {
+      dotEl.style.background = accent;
+      dotEl.style.transform = `scale(${1 + Math.min(0.35, energy / 250)})`;
     }
   };
 
@@ -73,28 +79,28 @@ export const MiniOrbPip: React.FC = () => {
 
     try {
       if (docPip && typeof docPip.requestWindow === "function") {
-        win = await docPip.requestWindow({ width: 270, height: 290 });
+        win = await docPip.requestWindow({ width: 260, height: 220 });
       } else {
-        win = window.open("", "JarvisMiniOrb", "width=270,height=300,resizable=yes");
+        win = window.open("", "JarvisMiniOrb", "width=260,height=230,resizable=yes");
       }
     } catch {
-      win = window.open("", "JarvisMiniOrb", "width=270,height=300,resizable=yes");
+      win = window.open("", "JarvisMiniOrb", "width=260,height=230,resizable=yes");
     }
 
     if (!win) {
-      pushToast("Pop-up blocked: allow localhost popups or Picture-in-Picture", "warning");
+      pushToast("Popup blocked. Allow popups or Picture-in-Picture.", "warning");
       return;
     }
 
     pipWindowRef.current = win;
     setPipOpen(true);
 
-    win.document.title = "JARVIS Mini-Orb";
+    win.document.title = "J.A.R.V.I.S.";
     win.document.body.innerHTML = "";
     win.document.body.style.margin = "0";
-    win.document.body.style.background = "#050912";
-    win.document.body.style.color = "#eef7fc";
-    win.document.body.style.fontFamily = '"Segoe UI", "Nirmala UI", sans-serif';
+    win.document.body.style.background = "#0A0E12";
+    win.document.body.style.color = "#EADBCB";
+    win.document.body.style.fontFamily = '"Chakra Petch", "Segoe UI", system-ui, sans-serif';
     win.document.body.style.display = "flex";
     win.document.body.style.alignItems = "center";
     win.document.body.style.justifyContent = "center";
@@ -103,33 +109,30 @@ export const MiniOrbPip: React.FC = () => {
     const container = win.document.createElement("div");
     container.id = "jarvis-pip-root";
     container.style.cssText =
-      "width: 232px; padding: 16px; border-radius: 18px; background: rgba(11,18,32,0.95); border: 1px solid rgba(0,229,255,0.35); text-align: center; box-sizing: border-box;";
+      "width: 232px; padding: 16px; background: #10161C; border: 1px solid #8A5A38; clip-path: polygon(0 0, calc(100% - 12px) 0, 100% 12px, 100% 100%, 12px 100%, 0 calc(100% - 12px)); box-sizing: border-box;";
 
     container.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
-        <span style="font-size:11px;font-weight:700;letter-spacing:0.12em;color:#00e5ff;">JARVIS ORB</span>
-        <span id="jarvis-pip-state" style="font-size:10px;font-weight:700;padding:2px 8px;border-radius:999px;background:rgba(0,229,255,0.12);border:1px solid rgba(0,229,255,0.4);"></span>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span id="jarvis-pip-dot" style="width:8px;height:8px;transform:rotate(45deg);background:#F0A060;display:inline-block;transition:transform 80ms linear,background 160ms ease;"></span>
+          <span style="font-size:12px;font-weight:600;letter-spacing:0.18em;">J.A.R.V.I.S.</span>
+        </div>
+        <span id="jarvis-pip-state" style="font-size:10px;font-weight:500;letter-spacing:0.1em;text-transform:uppercase;"></span>
       </div>
-      <div id="jarvis-pip-ring" style="width:82px;height:82px;margin:0 auto 12px;border-radius:999px;border:3px solid #00e5ff;display:flex;align-items:center;justify-content:center;transition:all 120ms ease;cursor:pointer;">
-        <div style="width:36px;height:36px;border-radius:999px;background:radial-gradient(circle,#ffffff,#00e5ff 60%,transparent);"></div>
+      <div style="height:5px;width:100%;background:#18212A;overflow:hidden;margin-bottom:14px;">
+        <div id="jarvis-pip-meter" style="height:100%;width:4%;background:#F0A060;transition:width 80ms linear;"></div>
       </div>
-      <div style="height:6px;width:100%;border-radius:999px;background:#0e1726;overflow:hidden;margin-bottom:12px;">
-        <div id="jarvis-pip-meter" style="height:100%;width:10%;background:#00e5ff;transition:width 80ms linear;"></div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:8px;">
+        <button id="jarvis-pip-wake" style="padding:7px 8px;border:1px solid #2A3540;background:#18212A;color:#EADBCB;font-size:10px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"></button>
+        <button id="jarvis-pip-mute" style="padding:7px 8px;border:1px solid #2A3540;background:#18212A;color:#EADBCB;font-size:10px;font-weight:600;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;"></button>
       </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:6px;">
-        <button id="jarvis-pip-wake" style="padding:7px 8px;border-radius:9px;border:1px solid rgba(0,229,255,0.5);background:rgba(0,229,255,0.14);color:#eef7fc;font-size:11px;font-weight:600;cursor:pointer;"></button>
-        <button id="jarvis-pip-mute" style="padding:7px 8px;border-radius:9px;border:1px solid rgba(148,163,184,0.35);background:#0f172a;color:#eef7fc;font-size:11px;font-weight:600;cursor:pointer;"></button>
-      </div>
-      <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">
-        <button id="jarvis-pip-stop" style="padding:6px 8px;border-radius:9px;border:1px solid rgba(255,179,0,0.45);background:rgba(255,179,0,0.1);color:#fde68a;font-size:11px;font-weight:600;cursor:pointer;">Stop Speech</button>
-        <button id="jarvis-pip-end" style="padding:6px 8px;border-radius:9px;border:1px solid rgba(255,82,82,0.45);background:rgba(255,82,82,0.1);color:#fecaca;font-size:11px;font-weight:600;cursor:pointer;">End Audio</button>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <button id="jarvis-pip-stop" style="padding:6px 8px;border:1px solid #2A3540;background:transparent;color:#C8B6A2;font-size:10px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;">Stop</button>
+        <button id="jarvis-pip-end" style="padding:6px 8px;border:1px solid rgba(255,77,61,0.5);background:rgba(255,77,61,0.12);color:#FF4D3D;font-size:10px;letter-spacing:0.12em;text-transform:uppercase;cursor:pointer;">End</button>
       </div>
     `;
 
     win.document.body.appendChild(container);
-    win.document.getElementById("jarvis-pip-ring")?.addEventListener("click", () => {
-      void sessionAction(snapshot.state === "sleeping" ? "wake" : "sleep");
-    });
     win.document.getElementById("jarvis-pip-wake")?.addEventListener("click", () => {
       void sessionAction(snapshot.state === "sleeping" ? "wake" : "sleep");
     });
@@ -158,11 +161,11 @@ export const MiniOrbPip: React.FC = () => {
     <button
       type="button"
       onClick={() => void openMiniOrb()}
-      title="Pop out always-on-top Mini-Orb window"
-      className={`hud-btn ${pipOpen ? "primary" : ""}`}
+      title={pipOpen ? "Close mini window" : "Open mini window"}
+      aria-label={pipOpen ? "Close mini window" : "Open mini window"}
+      className={`btn btn-ghost px-2 py-1.5 ${pipOpen ? "text-[var(--accent-hi)]" : ""}`}
     >
-      {pipOpen ? <X className="h-3 w-3" /> : <PictureInPicture2 className="h-3 w-3" />}
-      <span>{pipOpen ? "CLOSE PIP" : "PIP"}</span>
+      {pipOpen ? <X className="h-4 w-4" /> : <PictureInPicture2 className="h-4 w-4" />}
     </button>
   );
 };

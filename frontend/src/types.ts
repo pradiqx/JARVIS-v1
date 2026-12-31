@@ -1,14 +1,14 @@
+export type UiStatusTone = "active" | "sleeping" | "warning" | "error";
+
 export type StudioTheme = "cyan" | "blue" | "ember" | "ice";
 
 export type SafetyPreset = "strict" | "balanced" | "autonomous";
 
-export type WorkspaceTabId =
-  | "overview"
-  | "systems"
-  | "approvals"
-  | "command"
-  | "schedules"
-  | "telemetry";
+export type WorkspaceTabId = "home" | "command" | "systems" | "activity";
+
+export type CommandSectionId = "chat" | "workspace" | "tools";
+
+export type ActivitySectionId = "approvals" | "schedules" | "activity" | "settings";
 
 export type SubsystemId =
   | "jarvis_voice"
@@ -20,6 +20,25 @@ export type SubsystemId =
   | "screen_vision"
   | "browser_cdp";
 
+export type SpatialSlot = "left" | "right" | "bottom" | "float";
+
+export type SpatialPanelId =
+  | "system"
+  | "roster"
+  | "approvals"
+  | "activity"
+  | "chat"
+  | "workspace"
+  | "tools"
+  | "audio"
+  | "pc"
+  | "screen"
+  | "extensions"
+  | "apps"
+  | "schedules"
+  | "telemetry"
+  | "settings";
+
 export function normalizeHudTheme(raw: unknown): StudioTheme {
   const s = String(raw ?? "")
     .trim()
@@ -27,7 +46,7 @@ export function normalizeHudTheme(raw: unknown): StudioTheme {
   if (s === "blue" || s === "ember" || s === "ice" || s === "cyan") {
     return s;
   }
-  return "cyan";
+  return "ember";
 }
 
 export interface TranscriptItem {
@@ -69,6 +88,84 @@ export interface VisionStats {
   last_error?: string | null;
 }
 
+export interface GuiLayoutState {
+  active_tab: WorkspaceTabId | string;
+  command_section: CommandSectionId | string;
+  activity_section: ActivitySectionId | string;
+  order: Record<string, string[]>;
+  spans: Record<string, number>;
+  hidden: string[];
+  pinned: string[];
+  open_panels?: string[];
+  panel_slots?: Record<string, string>;
+}
+
+export type GuiWidgetType =
+  | "note"
+  | "kpi"
+  | "list"
+  | "table"
+  | "progress"
+  | "alert"
+  | "markdown";
+
+export type GuiWidgetTone = "neutral" | "active" | "warning" | "error" | "ok";
+
+export interface GuiWidget {
+  id: string;
+  widget_type: GuiWidgetType;
+  title: string;
+  data: Record<string, unknown>;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  tone: GuiWidgetTone;
+  pinned: boolean;
+  minimized: boolean;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface GuiSwarmTask {
+  id: string;
+  title: string;
+  kind: "llm" | "tool" | string;
+  status: "queued" | "running" | "completed" | "failed" | "cancelled";
+  progress: number;
+  status_text: string;
+  result?: string | null;
+  error?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface GuiStateSnapshot {
+  paused: boolean;
+  has_custom_layout: boolean;
+  layout: GuiLayoutState;
+  widgets: GuiWidget[];
+  swarm_tasks: GuiSwarmTask[];
+  client_count: number;
+  live_client_state: Record<string, unknown>;
+}
+
+export interface GuiActionCommand {
+  cmd_id: string;
+  action: string;
+  args: Record<string, unknown>;
+}
+
+export interface GuiCursorTarget {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  label?: string;
+  action?: string;
+  expiresAt: number;
+}
+
 export interface StudioSnapshot {
   state: string;
   is_offline: boolean;
@@ -101,11 +198,13 @@ export interface StudioSnapshot {
   web_url: string;
   theme: StudioTheme;
   reduced_motion: boolean;
+  hud_sfx_enabled?: boolean;
   sidebar_collapsed: boolean;
   developer_mode: boolean;
   safety_preset: SafetyPreset;
   onboarding_completed: boolean;
   hotkey: string;
+  gui_state?: GuiStateSnapshot;
 }
 
 export interface AlertItem {

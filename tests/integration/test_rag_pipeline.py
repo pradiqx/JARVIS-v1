@@ -153,7 +153,7 @@ async def test_session_manager_rag_tools_tier2_search_and_auto_inject(
         text_only=True,
     )
 
-    assert len(mgr.tool_registry.list_tools()) == 52
+    assert len(mgr.tool_registry.list_tools()) == 53
     assert mgr.tool_registry.get("rag_search") is not None
     assert mgr.tool_registry.get("manage_documents") is not None
 

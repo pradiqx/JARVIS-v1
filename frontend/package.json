@@ -9,6 +9,9 @@
     "build": "vite build"
   },
   "dependencies": {
+    "@fontsource/chakra-petch": "6.0.0",
+    "@fontsource/jetbrains-mono": "6.0.0",
+    "@fontsource/saira-semi-condensed": "6.0.0",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",

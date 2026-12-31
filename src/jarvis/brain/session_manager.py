@@ -7,7 +7,7 @@ import contextlib
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from jarvis.audio import (
     AudioCapture,
@@ -78,6 +78,9 @@ from jarvis.tools.builtin import (
     register_default_tools,
 )
 from jarvis.workflows import WorkflowEngine
+
+if TYPE_CHECKING:
+    from jarvis.web.gui_controller import GuiAutonomousController
 
 logger = get_logger("jarvis.brain.session_manager")
 _UNSET = object()
@@ -223,6 +226,13 @@ class SessionManager:
             },
             on_wake_sleep=self._handle_remote_wake_sleep,
         )
+        from jarvis.web.gui_controller import GuiAutonomousController
+
+        self._gui_controller = GuiAutonomousController(
+            state_path=settings.data_path / "gui_state.json",
+            settings=settings,
+            tool_executor=self._tool_executor,
+        )
         self._register_default_tools()
         if settings.web.safety_preset in {"strict", "balanced", "autonomous"}:
             apply_safety_preset(
@@ -258,8 +268,12 @@ class SessionManager:
         from jarvis.web.server import WebControlServer
 
         self._web_server: WebControlServer | None = (
-            WebControlServer(self) if self._enable_web_panel else None
+            WebControlServer(self, gui_controller=self._gui_controller)
+            if self._enable_web_panel
+            else None
         )
+        self._gui_controller.set_tool_executor(self._tool_executor)
+        self._gui_controller.set_llm_runner(self._gui_controller._default_llm_runner)
 
         preroll_count = max(
             1, round(settings.audio.preroll_ms / float(settings.audio.chunk_ms))
@@ -322,6 +336,7 @@ class SessionManager:
             browser_backend=self._browser_manager,
             workflow_engine=self._workflow_engine,
             rag_manager=self._rag_manager,
+            gui_controller=self._gui_controller,
         )
 
     def _is_idle_for_proactive_voice(self) -> bool:
@@ -438,6 +453,11 @@ class SessionManager:
     def web_server(self) -> Any:
         """Expose embedded WebControlServer when enabled, else None."""
         return self._web_server
+
+    @property
+    def gui_controller(self) -> GuiAutonomousController:
+        """Expose autonomous GUI controller shared with WebControlServer and gui_control tool."""
+        return self._gui_controller
 
     @property
     def web_url(self) -> str:
@@ -765,6 +785,7 @@ class SessionManager:
         await self._telegram_gateway.stop()
         await self._rag_manager.stop_watcher()
         await self._workflow_engine.stop()
+        await self._gui_controller.shutdown()
         if self._web_server is not None:
             await self._web_server.stop()
         await self._mcp_manager.disconnect_all()

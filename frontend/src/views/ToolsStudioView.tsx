@@ -1,9 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import { Play, RefreshCw, Search, Shield, Wrench } from "lucide-react";
+import { Play, RefreshCw, Search, Wrench } from "lucide-react";
 import { api } from "../api";
 import { SchemaFormBuilder } from "../components/SchemaFormBuilder";
 import { useJarvis } from "../store";
 import type { ToolCatalogEntry } from "../types";
+
+function tierBadgeClass(tier: string): string {
+  if (tier === "restricted") return "badge alert";
+  if (tier === "confirm") return "badge warn";
+  if (tier === "disabled") return "badge muted";
+  return "badge ok";
+}
 
 export const ToolsStudioView: React.FC = () => {
   const { pushToast } = useJarvis();
@@ -25,7 +32,7 @@ export const ToolsStudioView: React.FC = () => {
         setSelectedName(list[0].name);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Failed to load tool catalog", "error");
+      pushToast(err instanceof Error ? err.message : "Failed to load tools", "error");
     }
   }, [pushToast, selectedName]);
 
@@ -97,56 +104,46 @@ export const ToolsStudioView: React.FC = () => {
     }
   };
 
-  const tierStyle = (tier: string) => {
-    if (tier === "restricted") return "bg-red-500/15 text-[var(--danger)] border-red-500/35";
-    if (tier === "confirm") return "bg-amber-500/15 text-[var(--warn)] border-amber-500/35";
-    if (tier === "disabled") return "bg-slate-500/15 text-[var(--text-muted)] border-slate-500/35";
-    return "bg-emerald-500/15 text-[var(--ok)] border-emerald-500/35";
-  };
-
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-      {/* Left Catalog Sidebar */}
-      <section className="studio-card flex flex-col space-y-2.5 p-3 lg:col-span-5">
-        <div className="flex items-center justify-between">
-          <h2 className="inline-flex items-center gap-2 font-mono text-xs font-semibold uppercase tracking-wider text-[var(--text)]">
-            <Wrench className="h-3.5 w-3.5 text-[var(--signal)]" />
-            Tools Catalog ({filteredTools.length})
+      {/* Catalog */}
+      <section className="card flex flex-col gap-3 p-4 lg:col-span-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--text)]">
+            <Wrench className="h-4 w-4 text-[var(--muted)]" />
+            Tools <span className="font-mono text-xs tabular text-[var(--muted)]">({filteredTools.length})</span>
           </h2>
-          <button
-            type="button"
-            onClick={() => void loadTools()}
-            className="hud-btn"
-          >
-            <RefreshCw className="h-3 w-3" /> REFRESH
+          <button type="button" onClick={() => void loadTools()} className="btn">
+            <RefreshCw className="h-3.5 w-3.5" />
+            Refresh
           </button>
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2.5 top-2.5 h-3.5 w-3.5 text-[var(--muted)]" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted)]" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search 51+ tools (Built-in, Plugin, MCP, REST)..."
-            className="hud-input w-full pl-8"
+            placeholder="Search tools..."
+            className="input w-full pl-9"
           />
         </div>
 
-        <div className="flex flex-wrap gap-1">
+        <div className="flex flex-wrap gap-1.5">
           {categories.map((cat) => (
             <button
               key={cat}
               type="button"
               onClick={() => setSelectedCategory(cat)}
-              className={`hud-btn ${selectedCategory === cat ? "primary" : ""}`}
+              className={selectedCategory === cat ? "btn btn-primary" : "btn"}
             >
               {cat}
             </button>
           ))}
         </div>
 
-        <div className="max-h-[410px] space-y-1.5 overflow-y-auto pr-1">
+        <div className="max-h-[480px] space-y-1.5 overflow-y-auto pr-1">
           {filteredTools.map((t) => {
             const active = activeTool?.name === t.name;
             return (
@@ -154,29 +151,21 @@ export const ToolsStudioView: React.FC = () => {
                 key={t.name}
                 type="button"
                 onClick={() => selectTool(t.name)}
-                className={`w-full border p-2.5 text-left transition-colors ${
+                className={`w-full rounded-[var(--radius-sm,8px)] border p-3 text-left transition-colors ${
                   active
-                    ? "border-[var(--signal)] bg-[var(--accent-glow)]"
-                    : "border-[var(--line)] bg-[var(--bg-input)] hover:border-[var(--signal-dim)]"
+                    ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                    : "border-[var(--border)] bg-[var(--bg-input)] hover:bg-[var(--bg-card-hover)]"
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="truncate font-mono text-xs font-semibold text-[var(--text)]">
                     {t.name}
                   </span>
-                  <span
-                    className={`hud-chip shrink-0 ${
-                      t.effective_tier === "restricted"
-                        ? "alert"
-                        : t.effective_tier === "confirm"
-                        ? "warn"
-                        : ""
-                    }`}
-                  >
+                  <span className={`${tierBadgeClass(t.effective_tier)} shrink-0`}>
                     {t.effective_tier}
                   </span>
                 </div>
-                <p className="mt-1 line-clamp-2 text-[11px] text-[var(--second)]">
+                <p className="mt-1 line-clamp-2 text-xs text-[var(--muted)]">
                   {t.description}
                 </p>
               </button>
@@ -185,26 +174,26 @@ export const ToolsStudioView: React.FC = () => {
         </div>
       </section>
 
-      {/* Right Interactive Schema Form Runner */}
-      <section className="studio-card space-y-3 p-4 lg:col-span-7">
+      {/* Runner */}
+      <section className="card flex flex-col gap-4 p-4 sm:p-5 lg:col-span-7">
         {activeTool ? (
           <>
-            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--line)] pb-2.5">
-              <div>
-                <div className="flex items-center gap-2">
-                  <h3 className="font-mono text-sm font-bold text-[var(--signal-hi)]">
+            <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--border)] pb-3">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="font-mono text-sm font-semibold text-[var(--text)]">
                     {activeTool.name}
                   </h3>
-                  <span className={`hud-chip ${tierStyle(activeTool.effective_tier) ? "" : ""}`}>
-                    TIER: {activeTool.effective_tier}
+                  <span className={tierBadgeClass(activeTool.effective_tier)}>
+                    {activeTool.effective_tier}
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-[var(--second)]">
+                <p className="mt-1 text-xs text-[var(--text-secondary)]">
                   {activeTool.description}
                 </p>
               </div>
-              <span className="hud-chip muted inline-flex items-center gap-1">
-                <Shield className="h-3 w-3 text-[var(--signal)]" /> {activeTool.category}
+              <span className="badge muted shrink-0">
+                {activeTool.category}
               </span>
             </div>
 
@@ -215,32 +204,33 @@ export const ToolsStudioView: React.FC = () => {
               disabled={executing}
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="font-mono text-[10px] text-[var(--muted)]">
-                Executes via ToolExecutor + SecurityPolicyEngine + ConfirmationBroker.
-              </span>
+            <div className="flex items-center justify-end pt-1">
               <button
                 type="button"
                 disabled={executing || activeTool.effective_tier === "disabled"}
                 onClick={() => void runTool()}
-                className="hud-btn big primary"
+                className="btn btn-primary"
               >
                 <Play className="h-3.5 w-3.5" />
-                {executing ? "EXECUTING..." : "EXECUTE TOOL"}
+                {executing ? "Running..." : "Run"}
               </button>
             </div>
 
             {(result !== null || errorMsg) && (
-              <div className="space-y-1.5 border-t border-[var(--line)] pt-2.5">
-                <div className="font-mono text-[10px] font-semibold uppercase text-[var(--second)]">
-                  Execution Output
-                </div>
+              <div className="space-y-2 border-t border-[var(--border)] pt-3">
+                <div className="text-xs font-medium text-[var(--text-secondary)]">Output</div>
                 {errorMsg ? (
-                  <pre className="overflow-x-auto border border-[var(--alert)] bg-red-500/10 p-2.5 font-mono text-xs text-[var(--alert)]">
+                  <pre
+                    className="overflow-x-auto rounded-[var(--radius-sm,8px)] border p-3 font-mono text-xs text-[var(--alert)]"
+                    style={{
+                      borderColor: "rgba(255, 90, 79, 0.4)",
+                      backgroundColor: "rgba(255, 90, 79, 0.1)",
+                    }}
+                  >
                     {errorMsg}
                   </pre>
                 ) : (
-                  <pre className="max-h-56 overflow-auto border border-[var(--line)] bg-[var(--bg-input)] p-2.5 font-mono text-xs text-[var(--text)]">
+                  <pre className="max-h-64 overflow-auto rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-input)] p-3 font-mono text-xs text-[var(--text)]">
                     {typeof result === "string" ? result : JSON.stringify(result, null, 2)}
                   </pre>
                 )}
@@ -248,8 +238,8 @@ export const ToolsStudioView: React.FC = () => {
             )}
           </>
         ) : (
-          <div className="py-12 text-center font-mono text-xs text-[var(--muted)]">
-            Select a tool from the catalog to configure and run it.
+          <div className="flex min-h-[240px] items-center justify-center text-sm text-[var(--muted)]">
+            Select a tool.
           </div>
         )}
       </section>

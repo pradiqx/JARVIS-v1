@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { AlertTriangle, Check, ShieldAlert, X } from "lucide-react";
 import { useJarvis } from "../store";
+import { spawnSparkBurst } from "../utils/hudFx";
+import { hudSfx } from "../utils/hudSfx";
 
 export const ConfirmationModal: React.FC = () => {
   const { snapshot, resolveConfirmation } = useJarvis();
@@ -58,132 +60,141 @@ export const ConfirmationModal: React.FC = () => {
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
           role="dialog"
           aria-modal="true"
-          aria-label="Tool confirmation required"
+          aria-label="Action confirmation"
+          data-jarvis-id="confirmation-modal"
+          data-jarvis-label="Action confirmation modal"
+          data-jarvis-protected="true"
         >
           <motion.div
-            initial={{ opacity: 0, scale: 0.96, y: 10 }}
+            initial={{ opacity: 0, scale: 0.97, y: 8 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.96, y: 10 }}
-            transition={{ type: "spring", stiffness: 320, damping: 26 }}
-            className="hud-pn w-full max-w-lg"
-            style={{ minHeight: 240 }}
+            exit={{ opacity: 0, scale: 0.97, y: 8 }}
+            transition={{ duration: 0.14 }}
+            className={`pn w-full max-w-lg ${isRestricted ? "is-alert" : "is-warn"}`}
+            data-jarvis-protected="true"
           >
-            <div
-              className="hud-pn-edge"
-              style={{ background: isRestricted ? "var(--alert)" : "var(--warn)" }}
-            />
-            <div className="hud-pn-fill" />
-            <i className="hud-bk tl" style={{ opacity: 1, transform: "none" }} />
-            <i className="hud-bk tr" style={{ opacity: 1, transform: "none" }} />
-            <i className="hud-bk bl" style={{ opacity: 1, transform: "none" }} />
-            <i className="hud-bk br" style={{ opacity: 1, transform: "none" }} />
-            <div className="hud-pn-inner">
-              <div className="h-1 w-full bg-[var(--grid)] mb-3">
-                <div
-                  className="h-full transition-all duration-200"
-                  style={{
-                    width: `${pct}%`,
-                    backgroundColor: isRestricted ? "var(--alert)" : "var(--warn)",
-                  }}
-                />
-              </div>
+            <div className="pn-edge" aria-hidden="true" />
+            <div className="pn-fill" aria-hidden="true" />
+            <span className="bk tl" aria-hidden="true" />
+            <span className="bk tr" aria-hidden="true" />
+            <span className="bk bl" aria-hidden="true" />
+            <span className="bk br" aria-hidden="true" />
+            <div className="trace top" aria-hidden="true" />
 
-              <div className="space-y-3">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-center gap-3">
-                    <div
-                      className="flex h-9 w-9 items-center justify-center border"
-                      style={{
-                        borderColor: isRestricted ? "var(--alert)" : "var(--warn)",
-                        color: isRestricted ? "var(--alert)" : "var(--warn)",
-                        background: "var(--bg-input)",
-                      }}
-                    >
-                      {isRestricted ? (
-                        <ShieldAlert className="h-4 w-4" />
-                      ) : (
-                        <AlertTriangle className="h-4 w-4" />
-                      )}
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className={`hud-chip ${isRestricted ? "alert" : "warn"}`}>
-                          {isRestricted ? "Tier 3 Restricted" : "Tier 2 Confirmation"}
-                        </span>
-                        {pending.step && pending.total_steps && (
-                          <span className="font-mono text-[10px] uppercase text-[var(--muted)]">
-                            Step {pending.step} / {pending.total_steps}
-                          </span>
-                        )}
-                      </div>
-                      <h2
-                        className="mt-1 text-base font-semibold uppercase tracking-wider text-[var(--text)]"
-                        style={{ fontFamily: "var(--chakra)" }}
-                      >
-                        {pending.tool_name}
-                      </h2>
-                    </div>
-                  </div>
-                  <span className="tabular font-mono text-xs text-[var(--second)]">
-                {Math.ceil(remainingSec)}s
-              </span>
+            <div className="pn-content">
+            <div className="h-[2px] w-full bg-[var(--grid)]">
+              <div
+                className="h-full transition-all duration-200"
+                style={{
+                  width: `${pct}%`,
+                  backgroundColor: isRestricted ? "var(--alert)" : "var(--warn)",
+                }}
+              />
             </div>
 
-            <p className="break-all border border-[var(--line)] bg-[var(--bg-input)] px-3 py-2 text-sm text-[var(--text)]">
-              {pending.summary}
-            </p>
-
-            {pending.warning_message && (
-              <p className="break-all border border-[var(--alert)] bg-red-500/10 px-3 py-2 text-xs text-[var(--alert)]">
-                {pending.warning_message}
-              </p>
-            )}
-
-            {argsList.length > 0 && (
-              <div className="space-y-1.5">
-                <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-[var(--muted)]">
-                  Redacted Action Parameters
+            <div className="space-y-4 p-5">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div
+                    className="flex h-9 w-9 shrink-0 items-center justify-center border bg-[var(--input-bg)]"
+                    style={{
+                      borderColor: isRestricted ? "var(--alert)" : "var(--warn)",
+                      color: isRestricted ? "var(--alert)" : "var(--warn)",
+                    }}
+                  >
+                    {isRestricted ? (
+                      <ShieldAlert className="h-4 w-4" />
+                    ) : (
+                      <AlertTriangle className="h-4 w-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className={`badge ${isRestricted ? "error hud-risk-pulse" : "warn"}`}>
+                        {isRestricted ? "HIGH RISK" : "CONFIRM"}
+                      </span>
+                      {pending.step && pending.total_steps && (
+                        <span className="font-data text-[10px] text-[var(--muted)]">
+                          STEP {pending.step}/{pending.total_steps}
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-1 truncate font-hud text-base font-semibold tracking-[0.06em] text-[var(--text)]">
+                      {pending.tool_name}
+                    </h2>
+                  </div>
                 </div>
-                <div className="max-h-40 space-y-1 overflow-y-auto border border-[var(--line)] bg-[var(--bg-input)] p-2.5 text-xs">
+                <span className="tabular font-data text-xs text-[var(--warn)]">
+                  {Math.ceil(remainingSec)}S
+                </span>
+              </div>
+
+              <p className="break-words border border-[var(--line)] bg-[var(--void)] px-3 py-2 font-data text-xs text-[var(--text)]">
+                $ {pending.summary}
+              </p>
+
+              <p className="font-hud text-[10px] tracking-[0.14em] uppercase text-[var(--muted)]">
+                Say &ldquo;approve&rdquo; or &ldquo;deny&rdquo; · or press Y / N
+              </p>
+
+              {pending.warning_message && (
+                <p className="break-words border border-[var(--alert)]/60 bg-[var(--alert)]/10 px-3 py-2 text-xs text-[var(--alert)]">
+                  {pending.warning_message}
+                </p>
+              )}
+
+              {argsList.length > 0 && (
+                <div className="max-h-40 space-y-1.5 overflow-y-auto border border-[var(--line)] bg-[var(--void)] p-3 text-xs">
                   {argsList.map(([k, v]) => (
                     <div key={k} className="flex items-start justify-between gap-3">
-                      <span className="font-mono text-[var(--second)]">{k}</span>
-                      <span className="break-all text-right font-mono text-[var(--text)]">
+                      <span className="font-data text-[var(--muted)]">{k}</span>
+                      <span className="break-all text-right font-data text-[var(--text)]">
                         {typeof v === "string" ? v : JSON.stringify(v)}
                       </span>
                     </div>
                   ))}
                 </div>
-              </div>
-            )}
+              )}
 
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setBusy(true);
-                  void resolveConfirmation(pending.request_id, false);
-                }}
-                className="hud-btn big danger"
-              >
-                <X className="h-3.5 w-3.5" /> DENY (N)
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => {
-                  setBusy(true);
-                  void resolveConfirmation(pending.request_id, true);
-                }}
-                className={`hud-btn big ${isRestricted ? "warn" : "primary"}`}
-              >
-                <Check className="h-3.5 w-3.5" /> APPROVE ONCE (Y)
-              </button>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-jarvis-id="confirm-deny"
+                  data-jarvis-label="Deny action"
+                  data-jarvis-protected="true"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    spawnSparkBurst(r.left + r.width / 2, r.top + r.height / 2, "var(--alert)");
+                    hudSfx.denyPulse();
+                    setBusy(true);
+                    void resolveConfirmation(pending.request_id, false);
+                  }}
+                  className="btn btn-danger px-4 py-2"
+                >
+                  <X className="h-3.5 w-3.5" /> DENY (N)
+                </button>
+                <button
+                  type="button"
+                  disabled={busy}
+                  data-jarvis-id="confirm-approve"
+                  data-jarvis-label="Approve action"
+                  data-jarvis-protected="true"
+                  onClick={(e) => {
+                    const r = e.currentTarget.getBoundingClientRect();
+                    spawnSparkBurst(r.left + r.width / 2, r.top + r.height / 2, "var(--signal-hi)");
+                    hudSfx.approveChord();
+                    setBusy(true);
+                    void resolveConfirmation(pending.request_id, true);
+                  }}
+                  className="btn btn-primary px-4 py-2"
+                >
+                  <Check className="h-3.5 w-3.5" /> APPROVE (Y)
+                </button>
+              </div>
             </div>
-          </div>
-        </div>
-      </motion.div>
+            </div>
+          </motion.div>
         </motion.div>
       )}
     </AnimatePresence>

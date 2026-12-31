@@ -4,8 +4,9 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['"Segoe UI"', '"Nirmala UI"', "system-ui", "-apple-system", "sans-serif"],
-        mono: ['"Cascadia Code"', '"Consolas"', '"Courier New"', "monospace"],
+        display: ['"Chakra Petch"', '"Segoe UI"', "system-ui", "sans-serif"],
+        sans: ['"Saira Semi Condensed"', '"Nirmala UI"', '"Segoe UI"', "system-ui", "sans-serif"],
+        mono: ['"JetBrains Mono"', '"Cascadia Code"', "ui-monospace", "monospace"],
       },
     },
   },

@@ -1,145 +1,145 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { ArrowRight, Cpu, Volume2, VolumeX } from "lucide-react";
+import { ArrowRight, Mic, MicOff, Send, Square } from "lucide-react";
 import { api } from "../api";
 import { useJarvis } from "../store";
-import type { AuditRow, PcStatusData, SubsystemId } from "../types";
-import { CoreReactor } from "../components/CoreReactor";
-import { HudPanel } from "../components/HudPanel";
-import { EcgWave, MeterBar, SparkArea, spawnBurst } from "../components/HudWidgets";
+import type { AuditRow } from "../types";
 
 interface OverviewViewProps {
   mobile?: boolean;
 }
 
-type LeaderKey =
-  | "limits"
-  | "schedule"
-  | "pulse"
-  | "memory"
-  | "roster"
-  | "activity"
-  | "waiting"
-  | null;
-
-function greetingPhrase(): string {
-  const h = new Date().getHours();
-  if (h < 12) return "Good morning, ";
-  if (h < 17) return "Good afternoon, ";
-  return "Good evening, ";
+function formatStateLabel(state: string, isOffline: boolean): string {
+  if (isOffline) return "Offline";
+  switch (state) {
+    case "listening":
+      return "Listening";
+    case "speaking":
+      return "Speaking";
+    case "thinking":
+      return "Thinking";
+    case "sleeping":
+      return "Sleeping";
+    case "warm_standby":
+      return "Standby";
+    default:
+      return state ? state.charAt(0).toUpperCase() + state.slice(1).replace(/_/g, " ") : "Unknown";
+  }
 }
 
-function countdownLabel(isoUtc: string): string {
+function countdownLabel(isoUtc: string, nowMs: number): string {
   const target = Date.parse(isoUtc);
-  if (!Number.isFinite(target)) return "SOON";
-  const sec = Math.max(0, Math.round((target - Date.now()) / 1000));
-  if (sec < 60) return `${sec}S`;
+  if (!Number.isFinite(target)) return "Soon";
+  const sec = Math.max(0, Math.round((target - nowMs) / 1000));
+  if (sec < 60) return `${sec}s`;
   const mins = Math.floor(sec / 60);
-  if (mins < 60) return `${mins}M ${sec % 60}S`;
+  if (mins < 60) return `${mins}m ${sec % 60}s`;
   const hrs = Math.floor(mins / 60);
-  return `${hrs}H ${mins % 60}M`;
+  return `${hrs}h ${mins % 60}m`;
 }
 
-export const OverviewView: React.FC<OverviewViewProps> = ({ mobile = false }) => {
+function riskBadgeClass(tier: string): string {
+  if (tier === "restricted") return "badge alert";
+  return "badge warn";
+}
+
+function meterFillClass(pct: number, warnPct = 75, alertPct = 90): string {
+  if (pct >= alertPct) return "meter-fill alert";
+  if (pct >= warnPct) return "meter-fill warn";
+  return "meter-fill";
+}
+
+const HOME_CARD_DEFAULT_ORDER = ["voice", "system", "approvals", "timers", "activity"] as const;
+type HomeCardId = (typeof HOME_CARD_DEFAULT_ORDER)[number];
+
+const HOME_DEFAULT_SPANS: Record<HomeCardId, number> = {
+  voice: 2,
+  system: 1,
+  approvals: 1,
+  timers: 1,
+  activity: 1,
+};
+
+const HOME_SPAN_CLASS: Record<number, string> = {
+  1: "lg:col-span-1",
+  2: "lg:col-span-2",
+  3: "lg:col-span-3",
+};
+
+function homeSpanClass(spans: Record<string, number> | undefined, id: HomeCardId): string {
+  const raw = spans?.[id];
+  const value =
+    typeof raw === "number" && Number.isFinite(raw) ? Math.round(raw) : HOME_DEFAULT_SPANS[id];
+  const clamped = Math.max(1, Math.min(3, value));
+  return HOME_SPAN_CLASS[clamped] ?? "lg:col-span-1";
+}
+
+function sortHomeCards(
+  ids: HomeCardId[],
+  layout?: { order?: Record<string, string[]>; hidden?: string[]; pinned?: string[] }
+): HomeCardId[] {
+  const hiddenSet = new Set(layout?.hidden ?? []);
+  const pinnedSet = new Set(layout?.pinned ?? []);
+  const orderList = layout?.order?.home ?? [];
+  const orderIndex = new Map(orderList.map((id, idx) => [id, idx]));
+  const defaultIndex = new Map(HOME_CARD_DEFAULT_ORDER.map((id, idx) => [id, idx]));
+
+  return ids
+    .filter((id) => !hiddenSet.has(id))
+    .sort((a, b) => {
+      const aPinned = pinnedSet.has(a) ? 0 : 1;
+      const bPinned = pinnedSet.has(b) ? 0 : 1;
+      if (aPinned !== bPinned) return aPinned - bPinned;
+      const aOrder = orderIndex.has(a)
+        ? (orderIndex.get(a) as number)
+        : orderList.length + (defaultIndex.get(a) ?? 0);
+      const bOrder = orderIndex.has(b)
+        ? (orderIndex.get(b) as number)
+        : orderList.length + (defaultIndex.get(b) ?? 0);
+      return aOrder - bOrder;
+    });
+}
+
+export const OverviewView: React.FC<OverviewViewProps> = () => {
   const {
     snapshot,
     telemetry,
-    auditStats,
     audioIn,
     audioOut,
     setActiveTab,
-    setSelectedSubsystem,
+    setActivitySection,
+    sessionAction,
     resolveConfirmation,
     lastEventCounter,
     pushToast,
+    guiState,
   } = useJarvis();
 
-  const [hoveredLeader, setHoveredLeader] = useState<LeaderKey>(null);
   const [recentAudit, setRecentAudit] = useState<AuditRow[]>([]);
-  const [pc, setPc] = useState<PcStatusData | null>(null);
-  const [volDraft, setVolDraft] = useState(50);
   const [quickPrompt, setQuickPrompt] = useState("");
   const [sending, setSending] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
-  const loadExtras = useCallback(async () => {
+  const pendingConfirms = snapshot.pending_confirmations ?? [];
+  const pendingAlerts = telemetry.pending_alerts ?? [];
+
+  const loadAudit = useCallback(async () => {
     try {
-      const [aud, pcData] = await Promise.all([
-        api<{ entries: AuditRow[] }>("/api/audit?limit=8"),
-        api<PcStatusData>("/api/pc/status"),
-      ]);
-      setRecentAudit(aud.entries ?? []);
-      setPc(pcData);
-      if (pcData?.volume?.level !== null && pcData?.volume?.level !== undefined) {
-        setVolDraft(pcData.volume.level);
-      }
+      const res = await api<{ entries: AuditRow[] }>("/api/audit?limit=5");
+      setRecentAudit(res.entries ?? []);
     } catch {
-      /* ignore non-critical overview background fetch errors */
+      /* leave prior state unchanged on transient error */
     }
   }, []);
 
   useEffect(() => {
-    void loadExtras();
-  }, [loadExtras, lastEventCounter]);
+    void loadAudit();
+  }, [loadAudit, lastEventCounter]);
 
-  const diskEntry = Object.entries(telemetry.disks ?? {})[0];
-  const diskPct = diskEntry ? diskEntry[1].percent_used : 0;
-  const battPct = telemetry.battery?.has_battery ? Number(telemetry.battery.percent ?? 100) : 100;
-  const pendingConfirms = snapshot.pending_confirmations ?? [];
-  const pendingAlerts = telemetry.pending_alerts ?? [];
-
-  const sparkValues = auditStats.daily_14d.map((d) => d.total);
-  const sparkLabels = auditStats.daily_14d.map((d) => d.label);
-
-  const subsystems: Array<{ id: SubsystemId; name: string; role: string; ok: boolean; meta: string }> = [
-    {
-      id: "jarvis_voice",
-      name: "GEMINI LIVE",
-      role: snapshot.voice_name,
-      ok: !snapshot.is_offline,
-      meta: snapshot.is_offline ? "STANDBY" : snapshot.state.toUpperCase(),
-    },
-    {
-      id: "ollama_local",
-      name: "OLLAMA",
-      role: snapshot.ollama_model,
-      ok: true,
-      meta: snapshot.is_offline ? "PRIMARY" : "READY",
-    },
-    {
-      id: "tool_engine",
-      name: "TOOL ENGINE",
-      role: `${snapshot.tools_count} tools`,
-      ok: true,
-      meta: snapshot.safety_preset.toUpperCase(),
-    },
-    {
-      id: "memory_rag",
-      name: "MEMORY RAG",
-      role: `${snapshot.rag_stats.doc_count} docs / ${snapshot.rag_stats.chunk_count} ch`,
-      ok: !snapshot.incognito,
-      meta: snapshot.incognito ? "INCOGNITO" : "ACTIVE",
-    },
-    {
-      id: "mcp_mesh",
-      name: "EXTENSIONS",
-      role: `${snapshot.plugins_loaded} plugins • ${snapshot.mcp_connected} MCP`,
-      ok: true,
-      meta: `${snapshot.connectors_count} REST`,
-    },
-    {
-      id: "screen_vision",
-      name: "VISION",
-      role: snapshot.vision?.target || "primary",
-      ok: Boolean(snapshot.vision?.enabled),
-      meta: snapshot.vision?.enabled ? "STREAMING" : "GATED",
-    },
-    {
-      id: "browser_cdp",
-      name: "BROWSER CDP",
-      role: "Edge / Chrome",
-      ok: Boolean(snapshot.browser_connected),
-      meta: snapshot.browser_connected ? "ATTACHED" : "IDLE",
-    },
-  ];
+  useEffect(() => {
+    if (pendingAlerts.length === 0) return;
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [pendingAlerts.length]);
 
   const sendQuick = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -156,484 +156,394 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ mobile = false }) =>
     }
   };
 
-  const renderHardwareLimits = (
-    <HudPanel
-      title="HARDWARE LIMITS"
-      chip={telemetry.cpu_percent > 85 || telemetry.ram_percent > 90 ? "WATCH" : "OK"}
-      chipTone={telemetry.cpu_percent > 85 || telemetry.ram_percent > 90 ? "warn" : "signal"}
-      onPanelHover={(h) => setHoveredLeader(h ? "limits" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 32, top: 84, width: 340, height: 200 }}
-    >
-      <div className="space-y-2.5 text-[11px]">
-        <div>
-          <div className="mb-1 flex justify-between font-mono text-[10px]">
-            <span className="text-[var(--muted)]">CPU ({telemetry.cpu_cores} CORES)</span>
-            <span className="tabular text-[var(--text)]">{Math.round(telemetry.cpu_percent)}%</span>
-          </div>
-          <MeterBar value={telemetry.cpu_percent} segments={24} />
-        </div>
-        <div>
-          <div className="mb-1 flex justify-between font-mono text-[10px]">
-            <span className="text-[var(--muted)]">
-              RAM ({telemetry.ram_used_gb.toFixed(1)}/{telemetry.ram_total_gb.toFixed(0)} GB)
-            </span>
-            <span className="tabular text-[var(--text)]">{Math.round(telemetry.ram_percent)}%</span>
-          </div>
-          <MeterBar value={telemetry.ram_percent} segments={24} />
-        </div>
-        <div>
-          <div className="mb-1 flex justify-between font-mono text-[10px]">
-            <span className="text-[var(--muted)]">
-              {diskEntry ? `DISK (${diskEntry[0]})` : "STORAGE"} • BATT {Math.round(battPct)}%
-            </span>
-            <span className="tabular text-[var(--text)]">
-              {diskEntry ? `${diskEntry[1].free_gb.toFixed(1)} GB FREE` : "--"}
-            </span>
-          </div>
-          <MeterBar value={diskPct} segments={24} warnPct={80} alertPct={92} />
-        </div>
-      </div>
-    </HudPanel>
-  );
+  const isSleeping = snapshot.state === "sleeping" || snapshot.state === "warm_standby";
+  const stateLabel = formatStateLabel(snapshot.state, snapshot.is_offline);
+  const micPct = Math.round(Math.max(0, Math.min(100, audioIn * 100)));
+  const spkPct = Math.round(Math.max(0, Math.min(100, audioOut * 100)));
 
-  const renderSchedulePanel = (
-    <HudPanel
-      title="TODAY / SCHEDULE"
-      chip={pendingAlerts.length > 0 ? `${pendingAlerts.length} ACTIVE` : "ON TIME"}
-      chipTone={pendingAlerts.length > 0 ? "warn" : "signal"}
-      onPanelHover={(h) => setHoveredLeader(h ? "schedule" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 32, top: 300, width: 340, height: 284 }}
-      footer={
-        <>
-          <span className="font-mono text-[9.5px] text-[var(--muted)]">
-            {snapshot.workflows_enabled} CRON ROUTINES ON
-          </span>
-          <button
-            type="button"
-            className="hud-btn"
-            onClick={() => setActiveTab("schedules")}
+  const cpuPct = Math.round(Math.max(0, Math.min(100, telemetry.cpu_percent)));
+  const ramPct = Math.round(Math.max(0, Math.min(100, telemetry.ram_percent)));
+  const diskEntry = Object.entries(telemetry.disks ?? {})[0];
+  const diskPct = diskEntry ? Math.round(Math.max(0, Math.min(100, diskEntry[1].percent_used))) : null;
+  const hasBattery = telemetry.battery?.has_battery === true;
+  const hasUptime = Boolean(telemetry.uptime && telemetry.uptime !== "--");
+
+  const layout = guiState?.layout;
+  const availableIds: HomeCardId[] = ["voice", "system"];
+  if (pendingConfirms.length > 0) availableIds.push("approvals");
+  if (pendingAlerts.length > 0) availableIds.push("timers");
+  if (recentAudit.length > 0) availableIds.push("activity");
+  const visibleIds = sortHomeCards(availableIds, layout);
+
+  const renderCard = (cardId: HomeCardId) => {
+    const spanClass = homeSpanClass(layout?.spans, cardId);
+    switch (cardId) {
+      case "voice":
+        return (
+          <section
+            key="voice"
+            data-jarvis-id="card-home-voice"
+            data-jarvis-label="Voice & Status"
+            className={`card flex flex-col gap-4 p-5 ${spanClass}`}
           >
-            OPEN SCHEDULES <ArrowRight className="h-2.5 w-2.5" />
-          </button>
-        </>
-      }
-    >
-      <div className="space-y-1.5">
-        {pendingAlerts.length === 0 ? (
-          <div className="border border-dashed border-[var(--line)] px-3 py-4 font-mono text-[11px] text-[var(--muted)]">
-            &gt; No pending timers or alarms. Click OPEN SCHEDULES to schedule jobs or inspect files.
-          </div>
-        ) : (
-          pendingAlerts.slice(0, 5).map((a) => (
-            <div
-              key={a.id}
-              className="flex items-center justify-between border-b border-[var(--line)]/60 py-1.5 text-xs"
-            >
-              <div className="min-w-0 pr-2">
-                <div className="truncate font-medium text-[var(--text)]">{a.title}</div>
-                <div className="font-mono text-[9.5px] uppercase text-[var(--muted)]">
-                  {a.kind} · {a.trigger_at_local}
-                </div>
-              </div>
-              <span className="hud-chip warn tabular">{countdownLabel(a.trigger_at_utc)}</span>
-            </div>
-          ))
-        )}
-      </div>
-    </HudPanel>
-  );
-
-  const renderPulsePanel = (
-    <HudPanel
-      title="AUDIO & PULSE"
-      chip={snapshot.ttfa_ms >= 0 ? `TTFA ${snapshot.ttfa_ms}MS` : snapshot.echo_guard_mode.toUpperCase()}
-      onPanelHover={(h) => setHoveredLeader(h ? "pulse" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 32, top: 600, width: 340, height: 272 }}
-      footer={
-        <div className="flex w-full items-center gap-2" data-interactive="true">
-          <button
-            type="button"
-            className={`hud-btn ${pc?.volume?.muted ? "danger" : ""}`}
-            onClick={() =>
-              void api("/api/pc/volume", {
-                method: "POST",
-                body: { muted: !pc?.volume?.muted },
-              }).then(() => loadExtras())
-            }
-          >
-            {pc?.volume?.muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
-            {volDraft}%
-          </button>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={volDraft}
-            onChange={(e) => setVolDraft(Number(e.target.value))}
-            onMouseUp={() =>
-              void api("/api/pc/volume", {
-                method: "POST",
-                body: { level: volDraft, muted: false },
-              }).then(() => loadExtras())
-            }
-            onKeyUp={() =>
-              void api("/api/pc/volume", {
-                method: "POST",
-                body: { level: volDraft, muted: false },
-              }).then(() => loadExtras())
-            }
-            className="flex-1 accent-[var(--signal)]"
-            aria-label="Master speaker volume"
-          />
-        </div>
-      }
-    >
-      <div className="space-y-2.5">
-        <EcgWave energy={Math.max(audioIn, audioOut)} />
-        <div>
-          <div className="mb-1 flex justify-between font-mono text-[10px]">
-            <span className="text-[var(--muted)]">MIC INPUT LEVEL</span>
-            <span className="tabular text-[var(--signal)]">{Math.round(audioIn * 100)}%</span>
-          </div>
-          <MeterBar value={audioIn * 100} segments={30} />
-        </div>
-        <div>
-          <div className="mb-1 flex justify-between font-mono text-[10px]">
-            <span className="text-[var(--muted)]">VOICE OUTPUT LEVEL</span>
-            <span className="tabular text-[var(--second)]">{Math.round(audioOut * 100)}%</span>
-          </div>
-          <MeterBar value={audioOut * 100} segments={30} />
-        </div>
-      </div>
-    </HudPanel>
-  );
-
-  const renderKnowledgeStats = (
-    <HudPanel
-      title="KNOWLEDGE & AUDIT"
-      chip={`RAG ${snapshot.rag_stats.doc_count} DOCS`}
-      onPanelHover={(h) => setHoveredLeader(h ? "memory" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 1068, top: 84, width: 340, height: 214 }}
-    >
-      <div className="space-y-2">
-        <div className="flex items-baseline justify-between">
-          <div>
-            <div className="font-mono text-[26px] font-medium leading-none tabular text-[var(--signal-hi)]">
-              {auditStats.counts.total}
-            </div>
-            <div className="mt-1 font-mono text-[9.5px] tracking-wider text-[var(--muted)]">
-              AUDITED EXECUTIONS · $0.00 LOCAL
-            </div>
-          </div>
-          <div className="text-right font-mono text-[10px]">
-            <div className="text-[var(--signal)]">ALLOW {auditStats.counts.allowed}</div>
-            <div className="text-[var(--alert)]">DENY {auditStats.counts.denied}</div>
-          </div>
-        </div>
-        <SparkArea values={sparkValues} labels={sparkLabels} unit=" ops" />
-        <div className="flex justify-between font-mono text-[9.5px] text-[var(--second)]">
-          <span>CHUNKS: {snapshot.rag_stats.chunk_count}</span>
-          <span>AUTO-INJECT: {snapshot.rag_auto_inject ? "ON" : "OFF"}</span>
-        </div>
-      </div>
-    </HudPanel>
-  );
-
-  const renderRoster = (
-    <HudPanel
-      title="SUBSYSTEM ROSTER"
-      chip={`${snapshot.is_offline ? 5 : 7} / 7 READY`}
-      onPanelHover={(h) => setHoveredLeader(h ? "roster" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 1068, top: 312, width: 340, height: 278 }}
-    >
-      <div className="space-y-0.5">
-        {subsystems.map((sub) => (
-          <button
-            key={sub.id}
-            type="button"
-            onClick={() => {
-              setSelectedSubsystem(sub.id);
-              setActiveTab("systems");
-            }}
-            className="flex w-full items-center justify-between border-b border-[var(--line)]/50 px-1 py-0.5 text-left hover:bg-[var(--bg-card-hover)]"
-          >
-            <div className="min-w-0 pr-2">
-              <div className="flex items-center gap-1.5 font-mono text-[10.5px] font-medium text-[var(--text)]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5">
                 <span
-                  className="inline-block h-1.5 w-1.5"
-                  style={{
-                    backgroundColor: sub.ok ? "var(--signal)" : "var(--muted)",
-                    boxShadow: sub.ok ? "0 0 6px var(--signal)" : "none",
-                  }}
+                  className="h-2.5 w-2.5 rounded-full"
+                  style={{ backgroundColor: "var(--accent)" }}
                 />
-                <span>{sub.name}</span>
-              </div>
-              <div className="truncate font-mono text-[9px] text-[var(--muted)]">{sub.role}</div>
-            </div>
-            <span className={`hud-chip ${sub.ok ? "" : "muted"}`}>{sub.meta}</span>
-          </button>
-        ))}
-      </div>
-    </HudPanel>
-  );
-
-  const renderActivity = (
-    <HudPanel
-      title="ACTIVITY"
-      chip="LIVE"
-      onPanelHover={(h) => setHoveredLeader(h ? "activity" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 1068, top: 600, width: 340, height: 272 }}
-    >
-      <div className="space-y-1.5 font-mono text-[10.5px]">
-        {recentAudit.length === 0 ? (
-          <div className="text-[var(--muted)]">
-            &gt; Listening on loopback WebSocket. Tool calls &amp; system events stream here live.
-            <span style={{ animation: "hud-blink 1s step-end infinite" }}>_</span>
-          </div>
-        ) : (
-          recentAudit.slice(0, 7).map((row, idx) => (
-            <div key={row.id} className="border-b border-[var(--line)]/50 pb-1">
-              <div className="flex items-center justify-between text-[var(--second)]">
-                <span>
-                  {row.tool_name}
-                  {idx === 0 && (
-                    <span
-                      className="ml-0.5 text-[var(--signal-hi)]"
-                      style={{ animation: "hud-blink 1s step-end infinite" }}
-                    >
-                      _
-                    </span>
-                  )}
-                </span>
-                <span className="tabular text-[9px] text-[var(--muted)]">
-                  {String(row.timestamp).slice(11, 19)}
+                <span className="text-lg font-semibold tracking-tight" style={{ color: "var(--accent)" }}>
+                  {stateLabel}
                 </span>
               </div>
-              <div className="truncate text-[10px] text-[var(--text)]">
-                {row.decision.toUpperCase()} ({row.channel}) · {row.outcome}
-              </div>
+              {snapshot.ttfa_ms >= 0 && (
+                <span className="font-mono text-xs tabular text-[var(--muted)]">
+                  Latency {snapshot.ttfa_ms} ms
+                </span>
+              )}
             </div>
-          ))
-        )}
-      </div>
-    </HudPanel>
-  );
 
-  const renderWaitingPanel = (
-    <HudPanel
-      title={pendingConfirms.length > 0 ? "WAITING ON YOU" : "COMMAND & LATEST TURN"}
-      chip={pendingConfirms.length > 0 ? `${pendingConfirms.length} PENDING` : "CLEAR"}
-      chipTone={pendingConfirms.length > 0 ? "warn" : "signal"}
-      onPanelHover={(h) => setHoveredLeader(h ? "waiting" : null)}
-      style={mobile ? undefined : { position: "absolute", left: 392, top: 648, width: 656, height: 224 }}
-      footer={
-        pendingConfirms.length > 0 ? (
-          <>
-            <span className="font-mono text-[9.5px] text-[var(--warn)]">
-              TIER-2/3 EXPLICIT CONFIRMATION ENFORCED
-            </span>
-            <button type="button" className="hud-btn warn" onClick={() => setActiveTab("approvals")}>
-              OPEN QUEUE ({pendingConfirms.length})
-            </button>
-          </>
-        ) : (
-          <form onSubmit={sendQuick} className="flex w-full items-center gap-2" data-interactive="true">
-            <input
-              type="text"
-              value={quickPrompt}
-              onChange={(e) => setQuickPrompt(e.target.value)}
-              placeholder="Ask JARVIS directly (English / Tanglish)..."
-              className="hud-input flex-1"
-            />
-            <button type="submit" disabled={sending || !quickPrompt.trim()} className="hud-btn primary">
-              <Cpu className="h-3 w-3" /> SEND
-            </button>
-          </form>
-        )
-      }
-    >
-      {pendingConfirms.length > 0 ? (
-        <div className="space-y-1.5">
-          {pendingConfirms.slice(0, 3).map((req) => (
-            <div
-              key={req.request_id}
-              className="flex items-center justify-between gap-2 border border-[var(--line)] bg-[var(--bg-input)] px-3 py-1.5"
-            >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <span className={`hud-chip ${req.risk_tier === "restricted" ? "alert" : "warn"}`}>
-                    {req.tool_name}
-                  </span>
-                  <span className="truncate text-xs text-[var(--text)]">{req.summary}</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-jarvis-id="btn-wake-sleep"
+                data-jarvis-label={isSleeping ? "Wake JARVIS" : "Put JARVIS to sleep"}
+                className={isSleeping ? "btn btn-primary" : "btn"}
+                onClick={() => void sessionAction(isSleeping ? "wake" : "sleep")}
+              >
+                {isSleeping ? "Wake" : "Sleep"}
+              </button>
+              <button
+                type="button"
+                data-jarvis-id="btn-mute"
+                data-jarvis-label={snapshot.muted ? "Unmute microphone" : "Mute microphone"}
+                className={snapshot.muted ? "btn btn-danger" : "btn"}
+                onClick={() => void sessionAction(snapshot.muted ? "unmute" : "mute")}
+              >
+                {snapshot.muted ? <MicOff className="h-3.5 w-3.5" /> : <Mic className="h-3.5 w-3.5" />}
+                {snapshot.muted ? "Unmute" : "Mute"}
+              </button>
+              <button
+                type="button"
+                data-jarvis-id="btn-stop"
+                data-jarvis-label="Stop response"
+                className="btn"
+                onClick={() => void sessionAction("stop")}
+              >
+                <Square className="h-3.5 w-3.5" />
+                Stop
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--muted)]">Mic</span>
+                  <span className="font-mono tabular text-[var(--text-secondary)]">{micPct}%</span>
+                </div>
+                <div className="meter" role="meter" aria-label="Mic level" aria-valuenow={micPct} aria-valuemin={0} aria-valuemax={100}>
+                  <div
+                    className="h-full rounded-full transition-[width] duration-75"
+                    style={{ width: `${micPct}%`, backgroundColor: "var(--accent)" }}
+                  />
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1.5" data-interactive="true">
-                <button
-                  type="button"
-                  className="hud-btn danger"
-                  onClick={(e) => {
-                    spawnBurst(e.clientX, e.clientY, "var(--alert)");
-                    void resolveConfirmation(req.request_id, false);
-                  }}
-                >
-                  DENY
-                </button>
-                <button
-                  type="button"
-                  className="hud-btn primary"
-                  onClick={(e) => {
-                    spawnBurst(e.clientX, e.clientY, "var(--signal-hi)");
-                    void resolveConfirmation(req.request_id, true);
-                  }}
-                >
-                  APPROVE
-                </button>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--muted)]">Speaker</span>
+                  <span className="font-mono tabular text-[var(--text-secondary)]">{spkPct}%</span>
+                </div>
+                <div className="meter" role="meter" aria-label="Speaker level" aria-valuenow={spkPct} aria-valuemin={0} aria-valuemax={100}>
+                  <div
+                    className="h-full rounded-full transition-[width] duration-75"
+                    style={{ width: `${spkPct}%`, backgroundColor: "var(--accent)" }}
+                  />
+                </div>
               </div>
             </div>
-          ))}
-        </div>
-      ) : (
-        <div className="space-y-1.5">
-          {snapshot.transcripts.slice(-2).length === 0 ? (
-            <p className="font-mono text-xs text-[var(--muted)]">
-              &gt; No live turns yet. Click Core Reactor to Wake/Sleep or send a command below.
-            </p>
-          ) : (
-            snapshot.transcripts.slice(-2).map((t, idx) => (
-              <div
-                key={idx}
-                className="border-l-2 px-2.5 py-1 text-xs"
-                style={{
-                  borderColor: t.speaker === "user" ? "var(--signal)" : "var(--second)",
-                  background: "var(--bg-input)",
+
+            <form onSubmit={sendQuick} className="mt-auto flex min-w-0 items-center gap-2 pt-1">
+              <input
+                type="text"
+                data-jarvis-id="input-home-prompt"
+                data-jarvis-label="Quick prompt"
+                value={quickPrompt}
+                onChange={(e) => setQuickPrompt(e.target.value)}
+                placeholder="Message JARVIS..."
+                className="input min-w-0 flex-1"
+              />
+              <button
+                type="submit"
+                data-jarvis-id="btn-home-send"
+                data-jarvis-label="Send quick prompt"
+                disabled={sending || !quickPrompt.trim()}
+                className="btn btn-primary shrink-0"
+              >
+                <Send className="h-3.5 w-3.5" />
+                Send
+              </button>
+            </form>
+          </section>
+        );
+
+      case "system":
+        return (
+          <section
+            key="system"
+            data-jarvis-id="card-home-system"
+            data-jarvis-label="System"
+            className={`card flex flex-col gap-3.5 p-5 ${spanClass}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text)]">System</h2>
+              {hasUptime && (
+                <span className="font-mono text-xs tabular text-[var(--muted)]">
+                  Uptime {telemetry.uptime}
+                </span>
+              )}
+            </div>
+
+            <div className="space-y-3">
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    CPU <span className="text-[var(--muted)]">({telemetry.cpu_cores} cores)</span>
+                  </span>
+                  <span className="font-mono tabular text-[var(--text)]">{cpuPct}%</span>
+                </div>
+                <div className="meter" role="meter" aria-label="CPU usage" aria-valuenow={cpuPct} aria-valuemin={0} aria-valuemax={100}>
+                  <div className={meterFillClass(cpuPct)} style={{ width: `${cpuPct}%` }} />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    RAM{" "}
+                    <span className="font-mono tabular text-[var(--muted)]">
+                      {telemetry.ram_used_gb.toFixed(1)}/{telemetry.ram_total_gb.toFixed(0)} GB
+                    </span>
+                  </span>
+                  <span className="font-mono tabular text-[var(--text)]">{ramPct}%</span>
+                </div>
+                <div className="meter" role="meter" aria-label="RAM usage" aria-valuenow={ramPct} aria-valuemin={0} aria-valuemax={100}>
+                  <div className={meterFillClass(ramPct, 80, 92)} style={{ width: `${ramPct}%` }} />
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[var(--text-secondary)]">
+                    {diskEntry ? (
+                      <>
+                        Disk {diskEntry[0]}{" "}
+                        <span className="font-mono tabular text-[var(--muted)]">
+                          {diskEntry[1].free_gb.toFixed(1)}/{diskEntry[1].total_gb.toFixed(0)} GB free
+                        </span>
+                      </>
+                    ) : (
+                      "Disk"
+                    )}
+                  </span>
+                  <span className="font-mono tabular text-[var(--text)]">
+                    {diskPct !== null ? `${diskPct}%` : "--"}
+                  </span>
+                </div>
+                <div className="meter" role="meter" aria-label="Disk usage" aria-valuenow={diskPct ?? 0} aria-valuemin={0} aria-valuemax={100}>
+                  <div
+                    className={diskPct !== null ? meterFillClass(diskPct, 80, 92) : "meter-fill"}
+                    style={{ width: `${diskPct ?? 0}%` }}
+                  />
+                </div>
+              </div>
+
+              {hasBattery && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="text-[var(--text-secondary)]">
+                      Battery
+                      {telemetry.battery.plugged_in !== undefined && (
+                        <span className="ml-1.5 text-[var(--muted)]">
+                          {telemetry.battery.plugged_in ? "Charging" : "On battery"}
+                        </span>
+                      )}
+                    </span>
+                    <span className="font-mono tabular text-[var(--text)]">
+                      {telemetry.battery.percent !== undefined
+                        ? `${Math.round(telemetry.battery.percent)}%`
+                        : "--"}
+                    </span>
+                  </div>
+                  {telemetry.battery.percent !== undefined && (
+                    <div
+                      className="meter"
+                      role="meter"
+                      aria-label="Battery level"
+                      aria-valuenow={Math.round(telemetry.battery.percent)}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                    >
+                      <div
+                        className={telemetry.battery.percent <= 20 ? "meter-fill alert" : "meter-fill"}
+                        style={{
+                          width: `${Math.max(0, Math.min(100, telemetry.battery.percent))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          </section>
+        );
+
+      case "approvals":
+        return (
+          <section
+            key="approvals"
+            data-jarvis-id="card-home-approvals"
+            data-jarvis-label="Pending Approvals"
+            className={`card flex flex-col gap-3 p-5 ${spanClass}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text)]">Pending Approvals</h2>
+              <span className="badge warn tabular">
+                {pendingConfirms.length}
+              </span>
+            </div>
+            <div className="space-y-2.5">
+              {pendingConfirms.map((req) => (
+                <div
+                  key={req.request_id}
+                  className="flex flex-col gap-2 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-input)] p-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-[var(--text)]">
+                      {req.tool_name}
+                    </span>
+                    <span className={riskBadgeClass(req.risk_tier)}>
+                      {req.risk_tier}
+                    </span>
+                  </div>
+                  <p className="text-xs text-[var(--text-secondary)]">{req.summary}</p>
+                  <div className="flex items-center justify-end gap-2">
+                    <button
+                      type="button"
+                      data-jarvis-id={`approval-deny-${req.request_id}`}
+                      data-jarvis-label={`Deny ${req.tool_name}`}
+                      data-jarvis-protected="true"
+                      className="btn btn-danger"
+                      onClick={() => void resolveConfirmation(req.request_id, false)}
+                    >
+                      Deny
+                    </button>
+                    <button
+                      type="button"
+                      data-jarvis-id={`approval-approve-${req.request_id}`}
+                      data-jarvis-label={`Approve ${req.tool_name}`}
+                      data-jarvis-protected="true"
+                      className="btn btn-primary"
+                      onClick={() => void resolveConfirmation(req.request_id, true)}
+                    >
+                      Approve
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+
+      case "timers":
+        return (
+          <section
+            key="timers"
+            data-jarvis-id="card-home-timers"
+            data-jarvis-label="Timers"
+            className={`card flex flex-col gap-3 p-5 ${spanClass}`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text)]">Timers</h2>
+              <button
+                type="button"
+                data-jarvis-id="btn-open-schedules"
+                data-jarvis-label="Open schedules"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text)]"
+                onClick={() => {
+                  setActiveTab("activity");
+                  setActivitySection("schedules");
                 }}
               >
-                <span className="mr-2 font-mono text-[9.5px] uppercase text-[var(--muted)]">
-                  {t.speaker}:
-                </span>
-                <span className="text-[var(--text)]">{t.text}</span>
-              </div>
-            ))
-          )}
-        </div>
-      )}
-    </HudPanel>
-  );
+                Schedules
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--border)]">
+              {pendingAlerts.slice(0, 5).map((alert) => (
+                <div key={alert.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-medium text-[var(--text)]">{alert.title}</div>
+                    <div className="text-xs text-[var(--muted)]">{alert.trigger_at_local}</div>
+                  </div>
+                  <span className="badge muted shrink-0 font-mono tabular text-[var(--text)]">
+                    {countdownLabel(alert.trigger_at_utc, nowMs)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
 
-  if (mobile) {
-    return (
-      <div className="space-y-3">
-        <div className="border-b border-[var(--line)] pb-2">
-          <h1
-            className="text-2xl font-medium tracking-tight text-[var(--text)]"
-            style={{ fontFamily: "var(--chakra)" }}
+      case "activity":
+        return (
+          <section
+            key="activity"
+            data-jarvis-id="card-home-activity"
+            data-jarvis-label="Recent Activity"
+            className={`card flex flex-col gap-3 p-5 ${spanClass}`}
           >
-            {greetingPhrase()}
-            <span style={{ color: "var(--signal)" }}>sir.</span>
-          </h1>
-          <p className="text-xs text-[var(--second)]">
-            {snapshot.workflows_enabled} routines ON · {snapshot.tools_count} tools ready.{" "}
-            <span style={{ color: pendingConfirms.length > 0 ? "var(--warn)" : "var(--signal)" }}>
-              {pendingConfirms.length > 0
-                ? `${pendingConfirms.length} need your OK.`
-                : "All guardrails clear."}
-            </span>
-          </p>
-        </div>
-        <div className="py-2">
-          <CoreReactor compact />
-        </div>
-        {renderWaitingPanel}
-        {renderHardwareLimits}
-        {renderSchedulePanel}
-        {renderPulsePanel}
-        {renderKnowledgeStats}
-        {renderRoster}
-        {renderActivity}
-      </div>
-    );
-  }
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-sm font-semibold text-[var(--text)]">Recent Activity</h2>
+              <button
+                type="button"
+                data-jarvis-id="btn-open-activity"
+                data-jarvis-label="View all activity"
+                className="inline-flex items-center gap-1 text-xs font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text)]"
+                onClick={() => {
+                  setActiveTab("activity");
+                  setActivitySection("activity");
+                }}
+              >
+                View all
+                <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="divide-y divide-[var(--border)]">
+              {recentAudit.slice(0, 5).map((row) => (
+                <div key={row.id} className="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <div className="truncate font-mono text-xs font-medium text-[var(--text)]">
+                      {row.tool_name}
+                    </div>
+                    <div className="truncate text-xs text-[var(--muted)]">
+                      {row.decision} · {row.outcome}
+                    </div>
+                  </div>
+                  <span className="shrink-0 font-mono text-xs tabular text-[var(--muted)]">
+                    {String(row.timestamp).slice(11, 19)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </section>
+        );
+    }
+  };
 
   return (
-    <div className="relative h-full w-full">
-      {/* 7 SVG Leader Lines connecting Core Reactor to Peripheral Panels */}
-      <svg
-        viewBox="0 0 1440 900"
-        className="pointer-events-none absolute inset-0 h-[900px] w-[1440px] z-[2]"
-      >
-        {[
-          { key: "limits" as const, d: "M372,184 L486,184 L574,256", lx: 416, ly: 176, label: "LIMITS", tx: 372, ty: 184 },
-          { key: "schedule" as const, d: "M372,400 L506,400 L542,374", lx: 416, ly: 392, label: "SCHEDULE", tx: 372, ty: 400 },
-          { key: "pulse" as const, d: "M372,626 L456,626 L576,496", lx: 392, ly: 618, label: "PULSE", tx: 372, ty: 626 },
-          { key: "memory" as const, d: "M1068,184 L954,184 L866,256", lx: 992, ly: 176, label: "MEMORY", tx: 1068, ty: 184 },
-          { key: "roster" as const, d: "M1068,400 L934,400 L898,374", lx: 992, ly: 392, label: "ROSTER", tx: 1068, ty: 400 },
-          { key: "activity" as const, d: "M1068,626 L984,626 L864,496", lx: 992, ly: 618, label: "ACTIVITY", tx: 1068, ty: 626 },
-          { key: "waiting" as const, d: "M720,648 L720,574", lx: 730, ly: 618, label: "WAITING", tx: 720, ty: 648 },
-        ].map((line) => {
-          const active = hoveredLeader === line.key;
-          return (
-            <g key={line.key}>
-              <path
-                d={line.d}
-                fill="none"
-                stroke={active ? "var(--signal)" : "var(--signal-dim)"}
-                strokeWidth={active ? 1.5 : 1}
-                opacity={active ? 1 : 0.72}
-              />
-              <rect
-                x={line.tx - 3}
-                y={line.ty - 3}
-                width="6"
-                height="6"
-                fill={active ? "var(--signal-hi)" : "var(--signal-dim)"}
-              />
-              <text
-                x={line.lx}
-                y={line.ly}
-                fill={active ? "var(--signal-hi)" : "var(--muted)"}
-                fontFamily="JetBrains Mono, monospace"
-                fontSize="8.5"
-                letterSpacing="0.14em"
-              >
-                {line.label}
-              </text>
-            </g>
-          );
-        })}
-      </svg>
-
-      {/* Greeting Header (x:392, y:84, w:656) */}
-      <div className="absolute left-[392px] top-[76px] w-[656px] text-center z-10">
-        <h1
-          className="text-[32px] font-medium leading-tight tracking-[-0.01em] text-[var(--text)]"
-          style={{ fontFamily: "var(--chakra)" }}
-        >
-          {greetingPhrase()}
-          <span style={{ color: "var(--signal)" }}>sir.</span>
-        </h1>
-        <p className="mt-0.5 text-[14.5px] font-light text-[var(--second)]">
-          {snapshot.workflows_enabled} active routines · {snapshot.tools_count} tools ready.{" "}
-          <span style={{ color: pendingConfirms.length > 0 ? "var(--warn)" : "var(--signal)" }}>
-            {pendingConfirms.length > 0
-              ? `${pendingConfirms.length} need your OK.`
-              : "All guardrails standing by."}
-          </span>
-        </p>
-      </div>
-
-      {/* Central Core Reactor (x:485, y:158, w:470) */}
-      <div className="absolute left-[485px] top-[158px] flex w-[470px] flex-col items-center justify-center z-10">
-        <CoreReactor />
-      </div>
-
-      {/* Peripheral 6 Panels + Bottom Waiting Queue */}
-      {renderHardwareLimits}
-      {renderSchedulePanel}
-      {renderPulsePanel}
-      {renderKnowledgeStats}
-      {renderRoster}
-      {renderActivity}
-      {renderWaitingPanel}
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+      {visibleIds.map(renderCard)}
     </div>
   );
 };

@@ -103,7 +103,9 @@ interface WorkspaceViewProps {
   mobile?: boolean;
 }
 
-export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) => {
+const FOLDERS = ["INBOX", "UNREAD", "STARRED", "SENT", "DRAFTS"] as const;
+
+export const WorkspaceView: React.FC<WorkspaceViewProps> = () => {
   const { pushToast, refreshSnapshot } = useJarvis();
   const [subTab, setSubTab] = useState<WorkspaceSubTab>("inbox");
   const [status, setStatus] = useState<WorkspaceAuthStatus | null>(null);
@@ -171,7 +173,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
           `/api/workspace/gmail/messages?${params.toString()}`
         );
         if (res.success === false) {
-          setMailError(res.error || "Could not load Gmail messages.");
+          setMailError(res.error || "Could not load messages.");
           setMessages([]);
         } else {
           setMessages(res.messages ?? []);
@@ -274,7 +276,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         pushToast(res.error || "Action cancelled or failed", "warning");
         return;
       }
-      pushToast(`Email updated (${action})`, "success");
+      pushToast(`Updated (${action})`, "success");
       await loadInbox();
       if (action === "trash" || action === "delete" || action === "archive") {
         setSelectedMsg(null);
@@ -282,7 +284,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         await openMessage(messageId);
       }
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Gmail update failed", "error");
+      pushToast(err instanceof Error ? err.message : "Update failed", "error");
     }
   };
 
@@ -306,10 +308,10 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         },
       });
       if (res.success === false) {
-        pushToast(res.error || "Email send cancelled or failed", "warning");
+        pushToast(res.error || "Send cancelled or failed", "warning");
         return;
       }
-      pushToast("Email sent via Gmail!", "success");
+      pushToast("Email sent", "success");
       setComposeTo("");
       setComposeCc("");
       setComposeSubject("");
@@ -348,7 +350,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         return;
       }
       if (res.draft_id) setEditingDraftId(res.draft_id);
-      pushToast("Draft saved to Gmail", "success");
+      pushToast("Draft saved", "success");
       await loadDrafts();
     } finally {
       setBusy(false);
@@ -358,7 +360,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
   const handleSaveAppPassword = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!gmailAddress.trim() || !gmailAppPassword.trim()) {
-      pushToast("Enter your Gmail address and 16-char App Password.", "warning");
+      pushToast("Enter Gmail address and App Password.", "warning");
       return;
     }
     setBusy(true);
@@ -381,7 +383,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
       setGmailAppPassword("");
       await refreshSnapshot();
       await loadStatus();
-      pushToast("Gmail App Password saved cleanly in DPAPI vault & enabled.", "success");
+      pushToast("Gmail connected", "success");
       setSubTab("inbox");
       await loadInbox("INBOX", "");
     } catch (err) {
@@ -422,11 +424,11 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
       });
       await refreshSnapshot();
       await loadStatus();
-      pushToast("Google OAuth2 connected (Gmail, Calendar, Drive, Contacts, Tasks).", "success");
+      pushToast("Google OAuth2 connected", "success");
       setSubTab("inbox");
       await loadInbox("INBOX", "");
     } catch (err) {
-      pushToast(err instanceof Error ? err.message : "Google OAuth2 failed", "error");
+      pushToast(err instanceof Error ? err.message : "OAuth2 failed", "error");
     } finally {
       setBusy(false);
     }
@@ -442,33 +444,30 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
       await loadStatus();
       setMessages([]);
       setSelectedMsg(null);
-      pushToast("Google Workspace disconnected cleanly.", "info");
+      pushToast("Disconnected", "info");
     } catch (err) {
       pushToast(err instanceof Error ? err.message : "Disconnect failed", "error");
     }
   };
 
   const modeBadge = status?.oauth_connected
-    ? "OAUTH2 FULL WORKSPACE"
+    ? "OAuth2"
     : status?.app_password_configured
-    ? "IMAP/SMTP APP PASSWORD"
-    : "NOT CONFIGURED";
+    ? "App Password"
+    : "Not connected";
 
   return (
-    <div className="flex h-full flex-col gap-2.5 text-xs">
-      {/* Top Sub-Navigation Bar */}
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--line)] pb-2"
-        data-interactive="true"
-      >
-        <div className="flex flex-wrap gap-1">
+    <div className="flex h-full flex-col gap-4 text-sm">
+      {/* Sub-navigation */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3">
+        <div className="flex flex-wrap gap-1.5">
           {(
             [
-              { id: "inbox", label: "INBOX & THREADS", icon: Inbox },
-              { id: "compose", label: "COMPOSE / DRAFTS", icon: PenSquare },
-              { id: "calendar", label: "CALENDAR", icon: Calendar },
-              { id: "drive_tasks", label: "DRIVE & TASKS", icon: FolderOpen },
-              { id: "auth", label: "CONNECT / AUTH", icon: KeyRound },
+              { id: "inbox", label: "Inbox", icon: Inbox },
+              { id: "compose", label: "Compose", icon: PenSquare },
+              { id: "calendar", label: "Calendar", icon: Calendar },
+              { id: "drive_tasks", label: "Drive & Tasks", icon: FolderOpen },
+              { id: "auth", label: "Connect", icon: KeyRound },
             ] as const
           ).map((t) => {
             const Icon = t.icon;
@@ -476,7 +475,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
               <button
                 key={t.id}
                 type="button"
-                className={`hud-btn ${subTab === t.id ? "primary" : ""}`}
+                className={subTab === t.id ? "btn btn-primary" : "btn"}
                 onClick={() => {
                   setSubTab(t.id);
                   if (t.id === "compose") void loadDrafts();
@@ -484,64 +483,64 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                   if (t.id === "drive_tasks") void loadDriveAndTasks();
                 }}
               >
-                <Icon className="h-3 w-3" /> {t.label}
+                <Icon className="h-3.5 w-3.5" />
+                {t.label}
               </button>
             );
           })}
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 font-mono text-[10px]">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           {status?.gmail_address && (
-            <span className="text-[var(--second)]">{status.gmail_address}</span>
+            <span className="font-mono text-[var(--text-secondary)]">{status.gmail_address}</span>
           )}
-          <span className={`hud-chip ${status?.configured && status?.enabled ? "" : "muted"}`}>
+          <span
+            className={
+              status?.configured && status?.enabled ? "badge ok" : "badge muted"
+            }
+          >
             {modeBadge}
           </span>
         </div>
       </div>
 
-      {/* Onboarding CTA banner when unconfigured */}
+      {/* Setup banner when unconfigured */}
       {status && (!status.configured || !status.enabled) && subTab !== "auth" && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border border-[var(--warn)]/60 bg-[var(--warn)]/10 px-3 py-2">
-          <span className="text-[var(--text)]">
-            Connect your Gmail with a 16-char <b>App Password</b> (30 seconds) or <b>Google OAuth2</b>{" "}
-            to unlock real email, calendar, Drive, contacts &amp; tasks.
-          </span>
-          <button
-            type="button"
-            className="hud-btn primary"
-            onClick={() => setSubTab("auth")}
-          >
-            <KeyRound className="h-3 w-3" /> SETUP WORKSPACE
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-sm,8px)] border px-4 py-3 text-xs"
+          style={{
+            borderColor: "rgba(245, 166, 35, 0.4)",
+            backgroundColor: "rgba(245, 166, 35, 0.1)",
+          }}
+        >
+          <span className="text-[var(--text)]">Google Workspace is not connected.</span>
+          <button type="button" className="btn btn-primary" onClick={() => setSubTab("auth")}>
+            <KeyRound className="h-3.5 w-3.5" />
+            Connect
           </button>
         </div>
       )}
 
-      {/* 1. INBOX & THREADS */}
+      {/* 1. Inbox */}
       {subTab === "inbox" && (
-        <div
-          className={`grid flex-1 min-h-0 gap-3 ${
-            mobile ? "grid-cols-1" : "grid-cols-12"
-          }`}
-        >
-          {/* Left pane: folder chips + search + list */}
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-12">
           <div
-            className={`${mobile && selectedMsg ? "hidden" : "flex"} ${
-              mobile ? "min-w-0" : "col-span-5 min-w-0"
-            } flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-2.5 min-h-0`}
+            className={`${
+              selectedMsg ? "hidden md:flex" : "flex"
+            } min-h-0 min-w-0 flex-col gap-2.5 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-3 md:col-span-5`}
           >
             <div className="flex flex-wrap gap-1">
-              {["INBOX", "UNREAD", "STARRED", "SENT", "DRAFTS"].map((lbl) => (
+              {FOLDERS.map((lbl) => (
                 <button
                   key={lbl}
                   type="button"
-                  className={`hud-btn ${folderLabel === lbl ? "primary" : ""}`}
+                  className={folderLabel === lbl ? "btn btn-primary" : "btn"}
                   onClick={() => {
                     setFolderLabel(lbl);
                     void loadInbox(lbl, mailQuery);
                   }}
                 >
-                  {lbl}
+                  {lbl.charAt(0) + lbl.slice(1).toLowerCase()}
                 </button>
               ))}
             </div>
@@ -550,38 +549,45 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                 e.preventDefault();
                 void loadInbox(folderLabel, mailQuery);
               }}
-              className="flex gap-1"
+              className="flex gap-1.5"
             >
               <input
                 type="text"
                 value={mailQuery}
                 onChange={(e) => setMailQuery(e.target.value)}
-                placeholder="Search Gmail (e.g. invoice, from:...)"
-                className="hud-input flex-1 py-1 text-xs"
+                placeholder="Search mail..."
+                className="input flex-1"
               />
-              <button type="submit" className="hud-btn primary" disabled={busy}>
-                <Search className="h-3 w-3" />
+              <button type="submit" className="btn btn-primary" disabled={busy} aria-label="Search">
+                <Search className="h-3.5 w-3.5" />
               </button>
               <button
                 type="button"
-                className="hud-btn"
+                className="btn"
                 onClick={() => void loadInbox(folderLabel, mailQuery)}
                 disabled={busy}
+                aria-label="Refresh"
               >
-                <RefreshCw className="h-3 w-3" />
+                <RefreshCw className="h-3.5 w-3.5" />
               </button>
             </form>
 
             {mailError && (
-              <div className="border border-[var(--danger)]/50 bg-[var(--danger)]/10 p-2 font-mono text-[10.5px] text-[var(--danger)]">
+              <div
+                className="rounded-[var(--radius-sm,8px)] border p-2.5 text-xs text-[var(--alert)]"
+                style={{
+                  borderColor: "rgba(255, 90, 79, 0.4)",
+                  backgroundColor: "rgba(255, 90, 79, 0.1)",
+                }}
+              >
                 {mailError}
               </div>
             )}
 
-            <div className="flex-1 space-y-1.5 overflow-y-auto pr-1">
+            <div className="min-h-[200px] flex-1 space-y-1.5 overflow-y-auto pr-1">
               {messages.length === 0 && !mailError && (
-                <div className="py-8 text-center font-mono text-[11px] text-[var(--muted)]">
-                  No messages in {folderLabel}.
+                <div className="py-10 text-center text-xs text-[var(--muted)]">
+                  No messages.
                 </div>
               )}
               {messages.map((m) => (
@@ -589,71 +595,69 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                   key={m.id}
                   type="button"
                   onClick={() => void openMessage(m.id)}
-                  className={`w-full border p-2 text-left transition-colors ${
+                  className={`w-full rounded-[var(--radius-sm,8px)] border p-2.5 text-left transition-colors ${
                     selectedMsg?.id === m.id
-                      ? "border-[var(--signal)] bg-[var(--accent-glow)]"
-                      : "border-[var(--line)] bg-[var(--bg-input)] hover:border-[var(--signal-dim)]"
+                      ? "border-[var(--accent-border)] bg-[var(--accent-soft)]"
+                      : "border-[var(--border)] bg-[var(--bg-card)] hover:bg-[var(--bg-card-hover)]"
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <span className="truncate font-semibold text-[var(--text)]">
+                    <span className="truncate text-xs font-semibold text-[var(--text)]">
                       {m.unread && (
-                        <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[var(--signal-hi)]" />
+                        <span className="mr-1.5 inline-block h-2 w-2 rounded-full bg-[var(--accent)]" />
                       )}
                       {m.from || "(Unknown sender)"}
                     </span>
-                    <span className="shrink-0 font-mono text-[9.5px] text-[var(--muted)]">
+                    <span className="shrink-0 font-mono text-[11px] tabular text-[var(--muted)]">
                       {m.starred ? "★ " : ""}
                       {m.date.slice(0, 16)}
                     </span>
                   </div>
-                  <div className="mt-0.5 truncate font-medium text-[var(--signal-hi)]">
+                  <div className="mt-0.5 truncate text-xs font-medium text-[var(--text)]">
                     {m.subject || "(No subject)"}
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] text-[var(--muted)]">{m.snippet}</div>
+                  <div className="mt-0.5 truncate text-xs text-[var(--muted)]">{m.snippet}</div>
                 </button>
               ))}
             </div>
           </div>
 
-          {/* Right pane: Full Email Reader & Actions */}
           <div
-            className={`${mobile && !selectedMsg ? "hidden" : "flex"} ${
-              mobile ? "min-w-0" : "col-span-7 min-w-0"
-            } flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3 min-h-0`}
+            className={`${
+              selectedMsg ? "flex" : "hidden md:flex"
+            } min-h-0 min-w-0 flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-7`}
           >
             {!selectedMsg ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 font-mono text-[11px] text-[var(--muted)]">
-                <Mail className="h-6 w-6 text-[var(--signal-dim)]" />
-                Select a Gmail message on the left to read body, thread &amp; attachments.
+              <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-2 text-xs text-[var(--muted)]">
+                <Mail className="h-5 w-5" />
+                Select a message.
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--line)] pb-2">
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--border)] pb-3">
                   <div className="min-w-0">
-                    {mobile && (
-                      <button
-                        type="button"
-                        className="hud-btn mb-1.5"
-                        onClick={() => setSelectedMsg(null)}
-                      >
-                        &larr; BACK TO INBOX
-                      </button>
-                    )}
-                    <div className="text-sm font-semibold text-[var(--signal-hi)]">
+                    <button
+                      type="button"
+                      className="btn mb-2 md:hidden"
+                      onClick={() => setSelectedMsg(null)}
+                    >
+                      &larr; Back
+                    </button>
+                    <div className="text-base font-semibold text-[var(--text)]">
                       {selectedMsg.subject || "(No subject)"}
                     </div>
-                    <div className="font-mono text-[10px] text-[var(--second)]">
-                      FROM: {selectedMsg.from} {selectedMsg.to ? `· TO: ${selectedMsg.to}` : ""}
+                    <div className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                      {selectedMsg.from}
+                      {selectedMsg.to ? ` → ${selectedMsg.to}` : ""}
                     </div>
-                    <div className="font-mono text-[9.5px] text-[var(--muted)]">
+                    <div className="mt-0.5 font-mono text-[11px] text-[var(--muted)]">
                       {selectedMsg.date}
                     </div>
                   </div>
-                  <div className="flex flex-wrap gap-1">
+                  <div className="flex flex-wrap gap-1.5">
                     <button
                       type="button"
-                      className="hud-btn primary"
+                      className="btn btn-primary"
                       onClick={() => {
                         setComposeTo(selectedMsg.from);
                         setComposeSubject(
@@ -666,11 +670,12 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                         setSubTab("compose");
                       }}
                     >
-                      <Reply className="h-3 w-3" /> REPLY
+                      <Reply className="h-3.5 w-3.5" />
+                      Reply
                     </button>
                     <button
                       type="button"
-                      className="hud-btn"
+                      className="btn"
                       onClick={() =>
                         void handleTriage(
                           selectedMsg.id,
@@ -678,42 +683,44 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                         )
                       }
                     >
-                      {selectedMsg.unread ? "MARK READ" : "UNREAD"}
+                      {selectedMsg.unread ? "Read" : "Unread"}
                     </button>
                     <button
                       type="button"
-                      className="hud-btn"
+                      className="btn"
                       onClick={() =>
                         void handleTriage(selectedMsg.id, selectedMsg.starred ? "unstar" : "star")
                       }
                     >
-                      <Star className="h-3 w-3" /> {selectedMsg.starred ? "UNSTAR" : "STAR"}
+                      <Star className="h-3.5 w-3.5" />
+                      {selectedMsg.starred ? "Unstar" : "Star"}
                     </button>
                     <button
                       type="button"
-                      className="hud-btn"
+                      className="btn"
                       onClick={() => void handleTriage(selectedMsg.id, "archive")}
                     >
-                      <Archive className="h-3 w-3" /> ARCHIVE
+                      <Archive className="h-3.5 w-3.5" />
+                      Archive
                     </button>
                     <button
                       type="button"
-                      className="hud-btn danger"
+                      className="btn btn-danger"
                       onClick={() => void handleTriage(selectedMsg.id, "trash")}
                     >
-                      <Trash2 className="h-3 w-3" /> TRASH
+                      <Trash2 className="h-3.5 w-3.5" />
+                      Trash
                     </button>
                   </div>
                 </div>
 
-                {/* Attachments */}
                 {selectedMsg.attachments && selectedMsg.attachments.length > 0 && (
-                  <div className="flex flex-wrap gap-1.5 border-b border-[var(--line)] pb-2">
+                  <div className="flex flex-wrap gap-1.5 border-b border-[var(--border)] pb-3">
                     {selectedMsg.attachments.map((att) => (
                       <button
                         key={att.filename}
                         type="button"
-                        className="hud-btn"
+                        className="btn"
                         onClick={async () => {
                           const res = await api<{
                             success?: boolean;
@@ -728,7 +735,7 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                             },
                           });
                           if (res.success === false) {
-                            pushToast(res.error || "Attachment blocked or denied", "warning");
+                            pushToast(res.error || "Attachment failed", "warning");
                           } else {
                             pushToast(
                               `Saved ${att.filename} to ${res.saved_attachment?.saved_path || "downloads"}`,
@@ -737,14 +744,14 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                           }
                         }}
                       >
-                        <Download className="h-3 w-3" /> {att.filename} (
-                        {Math.max(1, Math.round(att.size_bytes / 1024))} KB)
+                        <Download className="h-3.5 w-3.5" />
+                        {att.filename} ({Math.max(1, Math.round(att.size_bytes / 1024))} KB)
                       </button>
                     ))}
                   </div>
                 )}
 
-                <div className="flex-1 overflow-y-auto whitespace-pre-wrap bg-[var(--bg-input)] p-3 text-xs leading-relaxed text-[var(--text)]">
+                <div className="flex-1 overflow-y-auto whitespace-pre-wrap rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] p-4 text-sm leading-relaxed text-[var(--text)]">
                   {selectedMsg.body || selectedMsg.snippet}
                 </div>
               </>
@@ -753,173 +760,189 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         </div>
       )}
 
-      {/* 2. COMPOSE & DRAFTS */}
+      {/* 2. Compose & Drafts */}
       {subTab === "compose" && (
-        <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 md:grid-cols-12">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-12">
           <form
             onSubmit={handleSendEmail}
-            className="md:col-span-8 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3"
+            className="flex min-w-0 flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-8"
           >
-            <div className="font-mono text-[10.5px] font-semibold text-[var(--signal-hi)]">
-              COMPOSE GMAIL MESSAGE {editingDraftId ? `(DRAFT ${editingDraftId})` : ""}
+            <div className="text-sm font-semibold text-[var(--text)]">
+              New message{editingDraftId ? ` · Draft ${editingDraftId}` : ""}
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               <input
                 type="text"
                 value={composeTo}
                 onChange={(e) => setComposeTo(e.target.value)}
-                placeholder="To: recipient@example.com"
-                className="hud-input text-xs"
+                placeholder="To"
+                className="input"
               />
               <input
                 type="text"
                 value={composeCc}
                 onChange={(e) => setComposeCc(e.target.value)}
-                placeholder="Cc: (optional)"
-                className="hud-input text-xs"
+                placeholder="Cc"
+                className="input"
               />
             </div>
             <input
               type="text"
               value={composeSubject}
               onChange={(e) => setComposeSubject(e.target.value)}
-              placeholder="Subject..."
-              className="hud-input text-xs"
+              placeholder="Subject"
+              className="input"
             />
             <textarea
               value={composeBody}
               onChange={(e) => setComposeBody(e.target.value)}
-              placeholder="Write your message (sending prompts Tier-2 confirmation)..."
+              placeholder="Write a message..."
               rows={8}
-              className="hud-input flex-1 text-xs"
+              className="input flex-1 resize-y"
             />
             <div className="flex flex-wrap justify-between gap-2">
               <button
                 type="button"
-                className="hud-btn"
+                className="btn"
                 disabled={busy}
                 onClick={() => void handleSaveDraft()}
               >
-                SAVE DRAFT (TIER 1)
+                Save draft
               </button>
-              <button type="submit" className="hud-btn primary" disabled={busy}>
-                <Send className="h-3 w-3" /> SEND EMAIL (TIER 2 CONFIRM)
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                <Send className="h-3.5 w-3.5" />
+                Send
               </button>
             </div>
           </form>
 
-          <div className="md:col-span-4 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3 min-h-0">
-            <div className="flex items-center justify-between border-b border-[var(--line)] pb-1.5 font-mono text-[10px] font-semibold text-[var(--second)]">
-              <span>SAVED DRAFTS ({drafts.length})</span>
-              <button type="button" className="hud-btn" onClick={() => void loadDrafts()}>
-                <RefreshCw className="h-3 w-3" />
+          <div className="flex min-h-0 min-w-0 flex-col gap-2.5 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-4">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <span className="text-xs font-semibold text-[var(--text)]">
+                Drafts ({drafts.length})
+              </span>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void loadDrafts()}
+                aria-label="Refresh drafts"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="flex-1 space-y-1.5 overflow-y-auto">
-              {drafts.map((d) => {
-                const did = d.draft_id || d.id;
-                return (
-                  <div
-                    key={did}
-                    className="space-y-1 border border-[var(--line)] bg-[var(--bg-input)] p-2"
-                  >
-                    <div className="truncate font-semibold text-[var(--text)]">
-                      {d.subject || "(No subject)"}
+            <div className="flex-1 space-y-2 overflow-y-auto">
+              {drafts.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[var(--muted)]">No drafts.</div>
+              ) : (
+                drafts.map((d) => {
+                  const did = d.draft_id || d.id;
+                  return (
+                    <div
+                      key={did}
+                      className="space-y-2 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] p-3"
+                    >
+                      <div className="truncate text-xs font-semibold text-[var(--text)]">
+                        {d.subject || "(No subject)"}
+                      </div>
+                      <div className="truncate text-xs text-[var(--muted)]">{d.snippet}</div>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          className="btn btn-primary"
+                          onClick={async () => {
+                            const det = await api<{ success?: boolean } & GmailMsgDetail>(
+                              "/api/workspace/gmail/draft",
+                              { method: "POST", body: { action: "get", draft_id: did } }
+                            );
+                            if (det.success !== false) {
+                              setEditingDraftId(did);
+                              setComposeTo(det.to || "");
+                              setComposeCc(det.cc || "");
+                              setComposeSubject(det.subject || "");
+                              setComposeBody(det.body || "");
+                            }
+                          }}
+                        >
+                          Load
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          onClick={async () => {
+                            const res = await api<{ success?: boolean; error?: string }>(
+                              "/api/workspace/gmail/draft",
+                              { method: "POST", body: { action: "delete", draft_id: did } }
+                            );
+                            if (res.success === false) {
+                              pushToast(res.error || "Draft delete failed", "warning");
+                            } else {
+                              await loadDrafts();
+                            }
+                          }}
+                        >
+                          Delete
+                        </button>
+                      </div>
                     </div>
-                    <div className="truncate text-[11px] text-[var(--muted)]">{d.snippet}</div>
-                    <div className="flex gap-1">
-                      <button
-                        type="button"
-                        className="hud-btn primary"
-                        onClick={async () => {
-                          const det = await api<{ success?: boolean } & GmailMsgDetail>(
-                            "/api/workspace/gmail/draft",
-                            { method: "POST", body: { action: "get", draft_id: did } }
-                          );
-                          if (det.success !== false) {
-                            setEditingDraftId(did);
-                            setComposeTo(det.to || "");
-                            setComposeCc(det.cc || "");
-                            setComposeSubject(det.subject || "");
-                            setComposeBody(det.body || "");
-                          }
-                        }}
-                      >
-                        LOAD
-                      </button>
-                      <button
-                        type="button"
-                        className="hud-btn danger"
-                        onClick={async () => {
-                          const res = await api<{ success?: boolean; error?: string }>(
-                            "/api/workspace/gmail/draft",
-                            { method: "POST", body: { action: "delete", draft_id: did } }
-                          );
-                          if (res.success === false) {
-                            pushToast(res.error || "Draft delete declined", "warning");
-                          } else {
-                            await loadDrafts();
-                          }
-                        }}
-                      >
-                        DELETE
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
+                  );
+                })
+              )}
             </div>
           </div>
         </div>
       )}
 
-      {/* 3. CALENDAR */}
+      {/* 3. Calendar */}
       {subTab === "calendar" && (
-        <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 md:grid-cols-12">
-          <div className="md:col-span-7 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3 min-h-0">
-            <div className="flex items-center justify-between border-b border-[var(--line)] pb-1.5 font-mono text-[10px] font-semibold text-[var(--signal-hi)]">
-              <span>UPCOMING GOOGLE CALENDAR EVENTS ({events.length})</span>
-              <button type="button" className="hud-btn" onClick={() => void loadCalendar()}>
-                <RefreshCw className="h-3 w-3" /> SYNC
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-12">
+          <div className="flex min-h-0 min-w-0 flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-7">
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <span className="text-xs font-semibold text-[var(--text)]">
+                Events ({events.length})
+              </span>
+              <button type="button" className="btn" onClick={() => void loadCalendar()}>
+                <RefreshCw className="h-3.5 w-3.5" />
+                Refresh
               </button>
             </div>
             <div className="flex-1 space-y-2 overflow-y-auto">
               {events.length === 0 ? (
-                <div className="py-6 text-center font-mono text-[11px] text-[var(--muted)]">
-                  No upcoming events loaded (requires Google OAuth2 sign-in).
+                <div className="py-8 text-center text-xs text-[var(--muted)]">
+                  No upcoming events.
                 </div>
               ) : (
                 events.map((ev) => (
                   <div
                     key={ev.id}
-                    className="flex items-center justify-between gap-2 border border-[var(--line)] bg-[var(--bg-input)] p-2.5"
+                    className="flex items-center justify-between gap-3 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] p-3"
                   >
                     <div className="min-w-0">
-                      <div className="font-semibold text-[var(--text)]">{ev.summary}</div>
-                      <div className="font-mono text-[10px] text-[var(--second)]">
-                        {ev.start} &rarr; {ev.end}
+                      <div className="text-sm font-medium text-[var(--text)]">{ev.summary}</div>
+                      <div className="font-mono text-xs text-[var(--text-secondary)]">
+                        {ev.start} → {ev.end}
                       </div>
                       {ev.location && (
-                        <div className="text-[11px] text-[var(--muted)]">{ev.location}</div>
+                        <div className="text-xs text-[var(--muted)]">{ev.location}</div>
                       )}
                     </div>
                     <button
                       type="button"
-                      className="hud-btn danger"
+                      className="btn btn-danger shrink-0"
+                      aria-label="Delete event"
                       onClick={async () => {
                         const res = await api<{ success?: boolean; error?: string }>(
                           "/api/workspace/calendar",
                           { method: "POST", body: { action: "delete", event_id: ev.id } }
                         );
                         if (res.success === false) {
-                          pushToast(res.error || "Event delete declined", "warning");
+                          pushToast(res.error || "Delete failed", "warning");
                         } else {
-                          pushToast("Calendar event deleted", "success");
+                          pushToast("Event deleted", "success");
                           await loadCalendar();
                         }
                       }}
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ))
@@ -944,107 +967,111 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                 }
               );
               if (res.success === false) {
-                pushToast(res.error || "Create event declined/failed", "warning");
+                pushToast(res.error || "Create failed", "warning");
               } else {
-                pushToast("Calendar event created!", "success");
+                pushToast("Event created", "success");
                 setEvSummary("");
                 setEvLocation("");
                 await loadCalendar();
               }
             }}
-            className="md:col-span-5 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3"
+            className="flex min-w-0 flex-col gap-2.5 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-5"
           >
-            <div className="font-mono text-[10px] font-semibold text-[var(--second)]">
-              CREATE CALENDAR EVENT (TIER 2 CONFIRM)
-            </div>
+            <div className="text-xs font-semibold text-[var(--text)]">New event</div>
             <input
               type="text"
               value={evSummary}
               onChange={(e) => setEvSummary(e.target.value)}
-              placeholder="Event title (e.g. Architecture Review)"
-              className="hud-input text-xs"
+              placeholder="Title"
+              className="input"
             />
             <input
               type="text"
               value={evStart}
               onChange={(e) => setEvStart(e.target.value)}
-              placeholder="Start RFC3339 (e.g. 2026-12-26T10:00:00+05:30)"
-              className="hud-input text-xs"
+              placeholder="Start (2026-12-26T10:00:00+05:30)"
+              className="input"
             />
             <input
               type="text"
               value={evEnd}
               onChange={(e) => setEvEnd(e.target.value)}
-              placeholder="End RFC3339 (e.g. 2026-12-26T11:00:00+05:30)"
-              className="hud-input text-xs"
+              placeholder="End (2026-12-26T11:00:00+05:30)"
+              className="input"
             />
             <input
               type="text"
               value={evLocation}
               onChange={(e) => setEvLocation(e.target.value)}
-              placeholder="Location / Meet link (optional)"
-              className="hud-input text-xs"
+              placeholder="Location"
+              className="input"
             />
-            <button type="submit" className="hud-btn primary mt-auto">
-              <Plus className="h-3 w-3" /> CREATE EVENT
+            <button type="submit" className="btn btn-primary mt-auto">
+              <Plus className="h-3.5 w-3.5" />
+              Create event
             </button>
           </form>
         </div>
       )}
 
-      {/* 4. DRIVE, CONTACTS & TASKS */}
+      {/* 4. Drive & Tasks */}
       {subTab === "drive_tasks" && (
-        <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 md:grid-cols-12">
-          {/* Drive Files */}
-          <div className="md:col-span-6 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3 min-h-0">
-            <div className="flex gap-1">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 md:grid-cols-12">
+          <div className="flex min-h-0 min-w-0 flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-6">
+            <div className="text-xs font-semibold text-[var(--text)]">Drive</div>
+            <div className="flex gap-1.5">
               <input
                 type="text"
                 value={driveQuery}
                 onChange={(e) => setDriveQuery(e.target.value)}
-                placeholder="Search Google Drive files..."
-                className="hud-input flex-1 py-1 text-xs"
+                placeholder="Search Drive..."
+                className="input flex-1"
               />
-              <button type="button" className="hud-btn primary" onClick={() => void loadDriveAndTasks()}>
-                <Search className="h-3 w-3" />
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void loadDriveAndTasks()}
+                aria-label="Search Drive"
+              >
+                <Search className="h-3.5 w-3.5" />
               </button>
             </div>
-            <div className="flex-1 space-y-1.5 overflow-y-auto">
+            <div className="flex-1 space-y-2 overflow-y-auto">
               {driveFiles.map((f) => (
                 <div
                   key={f.id}
-                  className="flex items-center justify-between gap-2 border border-[var(--line)] bg-[var(--bg-input)] p-2"
+                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] p-2.5"
                 >
                   <div className="min-w-0">
-                    <div className="truncate font-semibold text-[var(--text)]">
-                      <FileText className="mr-1 inline h-3 w-3 text-[var(--signal)]" />
-                      {f.name}
+                    <div className="flex items-center gap-1.5 truncate text-xs font-medium text-[var(--text)]">
+                      <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" />
+                      <span className="truncate">{f.name}</span>
                     </div>
-                    <div className="truncate font-mono text-[9.5px] text-[var(--muted)]">
+                    <div className="truncate font-mono text-[11px] text-[var(--muted)]">
                       {f.mime_type}
                     </div>
                   </div>
-                  <div className="flex shrink-0 gap-1">
+                  <div className="flex shrink-0 gap-1.5">
                     <button
                       type="button"
-                      className="hud-btn"
+                      className="btn"
                       onClick={async () => {
                         const res = await api<{ success?: boolean; content?: string; error?: string }>(
                           "/api/workspace/drive",
                           { method: "POST", body: { action: "download_text", file_id: f.id } }
                         );
                         if (res.success === false) {
-                          pushToast(res.error || "Could not read Drive file", "warning");
+                          pushToast(res.error || "Could not read file", "warning");
                         } else {
                           setDrivePreview({ name: f.name, content: res.content || "(Binary file)" });
                         }
                       }}
                     >
-                      READ
+                      Read
                     </button>
                     <button
                       type="button"
-                      className="hud-btn primary"
+                      className="btn btn-primary"
                       onClick={async () => {
                         const res = await api<{
                           success?: boolean;
@@ -1061,29 +1088,33 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                           },
                         });
                         if (res.success === false) {
-                          pushToast(res.error || "Download cancelled/failed", "warning");
+                          pushToast(res.error || "Save failed", "warning");
                         } else {
                           pushToast(
-                            `Saved ${f.name} (${res.rag_indexed_chunks ?? 0} RAG chunks)`,
+                            `Saved ${f.name} (${res.rag_indexed_chunks ?? 0} chunks)`,
                             "success"
                           );
                         }
                       }}
                     >
-                      SAVE + RAG
+                      Save
                     </button>
                   </div>
                 </div>
               ))}
               {drivePreview && (
-                <div className="border border-[var(--signal)]/50 bg-[var(--void)] p-2">
-                  <div className="mb-1 flex justify-between font-mono text-[10px] text-[var(--signal-hi)]">
-                    <span>PREVIEW: {drivePreview.name}</span>
-                    <button type="button" onClick={() => setDrivePreview(null)}>
-                      CLOSE
+                <div className="rounded-[var(--radius-sm,8px)] border border-[var(--accent-border)] bg-[var(--bg-card)] p-3">
+                  <div className="mb-1.5 flex items-center justify-between text-xs font-medium text-[var(--text)]">
+                    <span className="truncate">{drivePreview.name}</span>
+                    <button
+                      type="button"
+                      className="text-[var(--muted)] hover:text-[var(--text)]"
+                      onClick={() => setDrivePreview(null)}
+                    >
+                      Close
                     </button>
                   </div>
-                  <div className="max-h-28 overflow-y-auto whitespace-pre-wrap text-[11px] text-[var(--text)]">
+                  <div className="max-h-32 overflow-y-auto whitespace-pre-wrap text-xs text-[var(--text-secondary)]">
                     {drivePreview.content}
                   </div>
                 </div>
@@ -1091,22 +1122,19 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
             </div>
           </div>
 
-          {/* Contacts & Google Tasks */}
-          <div className="md:col-span-6 min-w-0 flex flex-col gap-2 border border-[var(--line)] bg-[var(--void)]/45 p-3 min-h-0">
-            <div className="font-mono text-[10px] font-semibold text-[var(--second)]">
-              GOOGLE TASKS &amp; CONTACTS
-            </div>
-            <div className="flex gap-1">
+          <div className="flex min-h-0 min-w-0 flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4 md:col-span-6">
+            <div className="text-xs font-semibold text-[var(--text)]">Tasks</div>
+            <div className="flex gap-1.5">
               <input
                 type="text"
                 value={newTaskTitle}
                 onChange={(e) => setNewTaskTitle(e.target.value)}
-                placeholder="New Google Task..."
-                className="hud-input flex-1 py-1 text-xs"
+                placeholder="New task..."
+                className="input flex-1"
               />
               <button
                 type="button"
-                className="hud-btn primary"
+                className="btn btn-primary"
                 onClick={async () => {
                   if (!newTaskTitle.trim()) return;
                   const res = await api<{ success?: boolean; error?: string }>(
@@ -1124,29 +1152,31 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                   }
                 }}
               >
-                <Plus className="h-3 w-3" /> ADD TASK
+                <Plus className="h-3.5 w-3.5" />
+                Add
               </button>
             </div>
             <div className="flex-1 space-y-1.5 overflow-y-auto">
               {tasks.map((t) => (
                 <div
                   key={t.id}
-                  className="flex items-center justify-between border border-[var(--line)] bg-[var(--bg-input)] px-2.5 py-1.5"
+                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-xs"
                 >
                   <span
                     className={
                       t.status === "completed"
-                        ? "line-through text-[var(--muted)]"
+                        ? "text-[var(--muted)] line-through"
                         : "text-[var(--text)]"
                     }
                   >
                     {t.title}
                   </span>
-                  <div className="flex gap-1">
+                  <div className="flex shrink-0 gap-1">
                     {t.status !== "completed" && (
                       <button
                         type="button"
-                        className="hud-btn"
+                        className="btn"
+                        aria-label="Complete task"
                         onClick={() =>
                           void api("/api/workspace/contacts_tasks", {
                             method: "POST",
@@ -1154,12 +1184,13 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                           }).then(() => loadDriveAndTasks())
                         }
                       >
-                        <CheckCircle2 className="h-3 w-3" />
+                        <CheckCircle2 className="h-3.5 w-3.5" />
                       </button>
                     )}
                     <button
                       type="button"
-                      className="hud-btn danger"
+                      className="btn btn-danger"
+                      aria-label="Delete task"
                       onClick={() =>
                         void api("/api/workspace/contacts_tasks", {
                           method: "POST",
@@ -1167,46 +1198,56 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
                         }).then(() => loadDriveAndTasks())
                       }
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
               ))}
 
-              <div className="pt-2 font-mono text-[10px] text-[var(--second)]">
-                <Users className="mr-1 inline h-3 w-3" /> CONTACTS SEARCH
+              <div className="flex items-center gap-1.5 pt-3 text-xs font-semibold text-[var(--text)]">
+                <Users className="h-3.5 w-3.5 text-[var(--muted)]" />
+                Contacts
               </div>
-              <div className="flex gap-1">
+              <div className="flex gap-1.5">
                 <input
                   type="text"
                   value={contactQuery}
                   onChange={(e) => setContactQuery(e.target.value)}
-                  placeholder="Filter contacts by name/email..."
-                  className="hud-input flex-1 py-1 text-xs"
+                  placeholder="Search contacts..."
+                  className="input flex-1"
                 />
-                <button type="button" className="hud-btn" onClick={() => void loadDriveAndTasks()}>
-                  <Search className="h-3 w-3" />
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void loadDriveAndTasks()}
+                  aria-label="Search contacts"
+                >
+                  <Search className="h-3.5 w-3.5" />
                 </button>
               </div>
               {contacts.map((c, idx) => (
                 <div
                   key={`${c.email}-${idx}`}
-                  className="flex items-center justify-between border border-[var(--line)] bg-[var(--bg-input)] px-2.5 py-1.5"
+                  className="flex items-center justify-between gap-2 rounded-[var(--radius-sm,8px)] border border-[var(--border)] bg-[var(--bg-card)] px-3 py-2 text-xs"
                 >
-                  <div>
-                    <div className="font-semibold text-[var(--text)]">{c.name || "(No name)"}</div>
-                    <div className="font-mono text-[10px] text-[var(--second)]">{c.email}</div>
+                  <div className="min-w-0">
+                    <div className="truncate font-medium text-[var(--text)]">
+                      {c.name || "(No name)"}
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-[var(--muted)]">
+                      {c.email}
+                    </div>
                   </div>
                   {c.email && (
                     <button
                       type="button"
-                      className="hud-btn primary"
+                      className="btn btn-primary shrink-0"
                       onClick={() => {
                         setComposeTo(c.email);
                         setSubTab("compose");
                       }}
                     >
-                      MAIL
+                      Email
                     </button>
                   )}
                 </div>
@@ -1216,84 +1257,72 @@ export const WorkspaceView: React.FC<WorkspaceViewProps> = ({ mobile = false }) 
         </div>
       )}
 
-      {/* 5. CONNECT / AUTH */}
+      {/* 5. Connect / Auth */}
       {subTab === "auth" && (
-        <div className="grid flex-1 min-h-0 grid-cols-1 gap-3 md:grid-cols-2 overflow-y-auto">
+        <div className="grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto md:grid-cols-2">
           <form
             onSubmit={handleSaveAppPassword}
-            className="flex flex-col gap-2.5 border border-[var(--line)] bg-[var(--void)]/45 p-3"
+            className="flex flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4"
           >
-            <div className="flex items-center justify-between border-b border-[var(--line)] pb-1.5">
-              <span className="font-mono text-[10.5px] font-semibold text-[var(--signal-hi)]">
-                OPTION A · GMAIL APP PASSWORD (30-SECOND SETUP)
-              </span>
-              {status?.app_password_configured && <span className="hud-chip">ACTIVE</span>}
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <span className="text-sm font-semibold text-[var(--text)]">Gmail App Password</span>
+              {status?.app_password_configured && <span className="badge ok">Active</span>}
             </div>
-            <p className="text-[11px] text-[var(--second)] leading-relaxed">
-              No Google Cloud project required. Works via SSL IMAP (993) + SMTP (465) for real Gmail
-              inbox read, search, send, reply, drafts, attachments &amp; triage. Generate a 16-char
-              App Password under Google Account &rarr; Security &rarr; 2-Step Verification &rarr; App
-              passwords.
-            </p>
             <input
               type="email"
               value={gmailAddress}
               onChange={(e) => setGmailAddress(e.target.value)}
-              placeholder="your.email@gmail.com"
-              className="hud-input text-xs"
+              placeholder="you@gmail.com"
+              className="input"
             />
             <input
               type="password"
               value={gmailAppPassword}
               onChange={(e) => setGmailAppPassword(e.target.value)}
-              placeholder="16-character Gmail App Password"
-              className="hud-input text-xs"
+              placeholder="16-character App Password"
+              className="input"
             />
-            <button type="submit" className="hud-btn primary mt-auto" disabled={busy}>
-              <KeyRound className="h-3 w-3" /> SAVE APP PASSWORD IN VAULT &amp; CONNECT
+            <button type="submit" className="btn btn-primary mt-auto" disabled={busy}>
+              <KeyRound className="h-3.5 w-3.5" />
+              Save &amp; connect
             </button>
           </form>
 
           <form
             onSubmit={handleStartOAuth}
-            className="flex flex-col gap-2.5 border border-[var(--line)] bg-[var(--void)]/45 p-3"
+            className="flex flex-col gap-3 rounded-[var(--radius-md,12px)] border border-[var(--border)] bg-[var(--bg-input)] p-4"
           >
-            <div className="flex items-center justify-between border-b border-[var(--line)] pb-1.5">
-              <span className="font-mono text-[10.5px] font-semibold text-[var(--signal-hi)]">
-                OPTION B · GOOGLE OAUTH2 (FULL WORKSPACE)
-              </span>
-              {status?.oauth_connected && <span className="hud-chip">SIGNED IN</span>}
+            <div className="flex items-center justify-between border-b border-[var(--border)] pb-2">
+              <span className="text-sm font-semibold text-[var(--text)]">Google OAuth2</span>
+              {status?.oauth_connected && <span className="badge ok">Connected</span>}
             </div>
-            <p className="text-[11px] text-[var(--second)] leading-relaxed">
-              Enables Gmail REST + Google Calendar + Google Drive + Contacts + Tasks using PKCE local
-              loopback OAuth2. Scopes:{" "}
-              <span className="font-mono text-[10px]">
-                gmail.modify, calendar.events, drive.readonly, contacts.readonly, tasks
-              </span>
-              .
-            </p>
             <input
               type="text"
               value={oauthClientId}
               onChange={(e) => setOauthClientId(e.target.value)}
-              placeholder="GOOGLE_OAUTH_CLIENT_ID (Desktop App JSON Client ID)"
-              className="hud-input text-xs"
+              placeholder="Client ID"
+              className="input"
             />
             <input
               type="password"
               value={oauthClientSecret}
               onChange={(e) => setOauthClientSecret(e.target.value)}
-              placeholder="GOOGLE_OAUTH_CLIENT_SECRET (optional for PKCE Desktop client)"
-              className="hud-input text-xs"
+              placeholder="Client secret (optional)"
+              className="input"
             />
             <div className="mt-auto flex flex-wrap justify-between gap-2">
               {status?.configured && (
-                <button type="button" className="hud-btn danger" onClick={() => void handleDisconnect()}>
-                  <LogOut className="h-3 w-3" /> DISCONNECT ALL
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => void handleDisconnect()}
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  Disconnect
                 </button>
               )}
-              <button type="submit" className="hud-btn primary" disabled={busy}>
-                SIGN IN WITH GOOGLE (OAUTH2)
+              <button type="submit" className="btn btn-primary" disabled={busy}>
+                Sign in with Google
               </button>
             </div>
           </form>

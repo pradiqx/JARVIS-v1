@@ -533,6 +533,8 @@ def build_extension_routes(panel: WebControlServer) -> list[Route]:
                 s.web.theme = raw_theme
             if "reduced_motion" in wc:
                 s.web.reduced_motion = bool(wc["reduced_motion"])
+            if "hud_sfx_enabled" in wc:
+                s.web.hud_sfx_enabled = bool(wc["hud_sfx_enabled"])
             if "sidebar_collapsed" in wc:
                 s.web.sidebar_collapsed = bool(wc["sidebar_collapsed"])
             if "developer_mode" in wc:

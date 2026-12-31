@@ -97,7 +97,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
         html_resp = client.get("/")
         assert html_resp.status_code == 200
         assert '<div id="root"></div>' in html_resp.text
-        assert "JARVIS OS" in html_resp.text
+        assert "J.A.R.V.I.S." in html_resp.text
 
         import re
 
@@ -109,7 +109,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
 
         # 4. State, Telemetry, Diagnostics, Logs
         state_data = client.get("/api/state").json()
-        assert state_data["tools_count"] == 52
+        assert state_data["tools_count"] == 53
         assert "cpu_percent" in client.get("/api/telemetry").json()
         assert "python_version" in client.get("/api/diagnostics/env").json()
         assert "lines" in client.get("/api/logs").json()
@@ -169,7 +169,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
 
         # 7. Tools catalog + Workflows + Extensions + Settings + Onboarding endpoints
         tools_data = client.get("/api/tools").json()
-        assert tools_data["count"] == 52
+        assert tools_data["count"] == 53
         assert "workflows" in client.get("/api/workflows").json()
         assert "plugins" in client.get("/api/plugins").json()
         assert "servers" in client.get("/api/mcp").json()
@@ -181,7 +181,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
         assert len(stats_data["daily_14d"]) == 14
         assert len(stats_data["hourly_24h"]) == 24
         assert isinstance(stats_data["top_tools"], list)
-        assert state_data["theme"] == "cyan"
+        assert state_data["theme"] == "ember"
         assert state_data["developer_mode"] is False
         assert state_data["safety_preset"] == "autonomous"
         assert state_data["persona_register"] == "direct"
