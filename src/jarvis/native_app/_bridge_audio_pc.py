@@ -13,6 +13,7 @@ from jarvis.audio.bt_hfp import (
     open_windows_bluetooth_settings,
     open_windows_sound_recording,
 )
+from jarvis.audio.devices import list_audio_devices
 from jarvis.audio.earbuds import resolve_mode_devices, test_microphone_sync, test_speaker_sync
 from jarvis.brain.offline_fallback import list_local_ollama_models
 from jarvis.config.settings import save_user_settings
@@ -29,6 +30,23 @@ from jarvis.tools.builtin.system_control import WindowsSystemBackend
 
 if TYPE_CHECKING:
     from jarvis.brain.session_manager import SessionManager
+
+
+def _resolve_device_setting_value(device_key: str) -> int | str | None:
+    """Resolve numeric PortAudio indices to canonical endpoint names before persisting."""
+    clean = device_key.strip()
+    if not clean:
+        return None
+    if not clean.lstrip("-").isdigit():
+        return clean
+    idx = int(clean)
+    try:
+        for dev in list_audio_devices():
+            if dev.index == idx and dev.name:
+                return str(dev.name)
+    except Exception:
+        return idx
+    return idx
 
 
 class _BridgeAudioPcMixin:
@@ -65,12 +83,8 @@ class _BridgeAudioPcMixin:
 
     @QtCore.Slot(str, str)
     def selectAudioDevice(self: Any, kind: str, device_key: str) -> None:
-        clean = device_key.strip()
-        dev_val: int | str | None = None
-        if clean:
-            dev_val = int(clean) if clean.lstrip("-").isdigit() else clean
-
         async def _op(mgr: SessionManager) -> None:
+            dev_val = await asyncio.to_thread(_resolve_device_setting_value, device_key)
             if kind == "input":
                 mgr.settings.audio.input_device = dev_val
                 await mgr.switch_audio_devices(input_device=dev_val)
@@ -160,12 +174,8 @@ class _BridgeAudioPcMixin:
 
     @QtCore.Slot(str, str)
     def selectEarbudsEndpoint(self: Any, kind: str, device_key: str) -> None:
-        clean = device_key.strip()
-        dev_val: int | str | None = None
-        if clean:
-            dev_val = int(clean) if clean.lstrip("-").isdigit() else clean
-
         async def _op(mgr: SessionManager) -> None:
+            dev_val = await asyncio.to_thread(_resolve_device_setting_value, device_key)
             if kind == "input":
                 mgr.settings.audio.earbuds.input_device = dev_val
             else:

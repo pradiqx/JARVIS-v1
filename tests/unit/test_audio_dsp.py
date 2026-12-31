@@ -43,13 +43,15 @@ def _chunked_resample(
 def test_dsp_config_defaults_and_frozen() -> None:
     cfg = DspConfig()
     assert cfg.enabled is True
+    assert cfg.transparent is False
     assert cfg.hpf_hz == 80.0
-    assert cfg.noise_gate_enabled is True
-    assert cfg.gate_floor_gain == 0.12
+    assert cfg.noise_gate_enabled is False
+    assert cfg.gate_floor_gain == 0.45
     assert cfg.gate_open_multiplier == 2.8
+    assert cfg.gate_hangover_ms == 250.0
     assert cfg.agc_enabled is True
     assert cfg.agc_target_rms == 0.09
-    assert cfg.agc_max_gain_db == 15.0
+    assert cfg.agc_max_gain_db == 9.0
     assert cfg.limiter_ceiling == 0.95
     with pytest.raises(AttributeError):
         cfg.enabled = False  # type: ignore[misc]
@@ -178,11 +180,38 @@ def test_biquad_highpass_attenuates_40hz_and_preserves_1khz() -> None:
     assert abs(voice_db) <= 0.3
 
 
+def test_biquad_highpass_scipy_matches_python_fallback_and_chunk_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import jarvis.audio.dsp as dsp_mod
+
+    sr = 16000
+    rng = np.random.default_rng(7)
+    signal = rng.normal(0.0, 0.3, size=sr // 5).astype(np.float32)
+
+    assert dsp_mod._scipy_lfilter is not None, "Expected scipy.signal.lfilter to be available"
+    hpf_scipy = BiquadHighPass(sr, cutoff_hz=80.0)
+    out_scipy_oneshot = hpf_scipy.process(signal)
+    hpf_scipy.reset()
+    out_scipy_chunked = np.concatenate(
+        [hpf_scipy.process(signal[i : i + 320]) for i in range(0, signal.size, 320)]
+    )
+    assert np.allclose(out_scipy_oneshot, out_scipy_chunked, atol=1e-6)
+
+    monkeypatch.setattr(dsp_mod, "_scipy_lfilter", None)
+    hpf_py = BiquadHighPass(sr, cutoff_hz=80.0)
+    out_py_chunked = np.concatenate(
+        [hpf_py.process(signal[i : i + 320]) for i in range(0, signal.size, 320)]
+    )
+    assert np.allclose(out_scipy_chunked, out_py_chunked, atol=1e-6)
+
+
 def test_mic_preprocessor_boosts_quiet_hfp_speech_without_pumping_hiss() -> None:
     sr = 16000
     frame = 320
     rng = np.random.default_rng(42)
-    mic = MicPreprocessor(sample_rate=sr, config=DspConfig())
+    cfg = DspConfig(noise_gate_enabled=True, gate_floor_gain=0.45, agc_max_gain_db=9.0)
+    mic = MicPreprocessor(sample_rate=sr, config=cfg)
 
     # 1. Idle hiss (RMS ~0.002) should stay attenuated, never pumped.
     hiss_chunks = []
@@ -190,26 +219,109 @@ def test_mic_preprocessor_boosts_quiet_hfp_speech_without_pumping_hiss() -> None
         noise = rng.normal(0.0, 0.002, size=frame)
         pcm = np.clip(np.rint(noise * 32767.0), -32768, 32767).astype(np.int16)
         hiss_chunks.append(mic.process(pcm))
-    hiss_out = np.concatenate(hiss_chunks[5:])
-    assert compute_rms(hiss_out) < 0.001
+    hiss_out = np.concatenate(hiss_chunks[10:])
+    assert compute_rms(hiss_out) < 0.0015
 
-    # 2. Quiet HFP speech (RMS ~0.021) should smoothly lift to >= 0.06.
+    # 2. Quiet HFP speech (RMS ~0.021) lifts cleanly within the 9 dB AGC ceiling.
     speech_sig = _sine_int16(350.0, sr, duration_s=1.0, amplitude=0.021 * math.sqrt(2.0))
     assert 0.019 <= compute_rms(speech_sig) <= 0.023
     speech_chunks = [
         mic.process(speech_sig[i : i + frame]) for i in range(0, speech_sig.size, frame)
     ]
     steady_speech = np.concatenate(speech_chunks[25:])
-    assert compute_rms(steady_speech) >= 0.06
+    assert compute_rms(steady_speech) >= 0.05
+    assert mic._gate_gain == 1.0
 
-    # 3. Trailing idle hiss after speech must still NOT be pumped above raw 0.002.
+    # 3. Trailing idle hiss after hangover (250 ms) + release must settle below raw 0.002.
     tail_chunks = []
-    for _ in range(20):
+    for _ in range(60):
         noise = rng.normal(0.0, 0.002, size=frame)
         pcm = np.clip(np.rint(noise * 32767.0), -32768, 32767).astype(np.int16)
         tail_chunks.append(mic.process(pcm))
-    tail_out = np.concatenate(tail_chunks[10:])
+    tail_out = np.concatenate(tail_chunks[45:])
     assert compute_rms(tail_out) < 0.002
+
+
+def test_mic_preprocessor_no_floor_poisoning_with_noise_008_and_speech_021() -> None:
+    sr = 16000
+    frame = 320
+    rng = np.random.default_rng(99)
+    cfg = DspConfig(noise_gate_enabled=True)
+    mic = MicPreprocessor(sample_rate=sr, config=cfg)
+
+    # Feed 1.0 s of ambient noise (RMS ~0.008) followed by 1.0 s of voice (0.021) + noise (0.008).
+    for _ in range(50):
+        noise = rng.normal(0.0, 0.008, size=frame)
+        pcm = np.clip(np.rint(noise * 32767.0), -32768, 32767).astype(np.int16)
+        mic.process(pcm)
+    assert mic._noise_floor <= 0.008
+
+    t = np.arange(sr, dtype=np.float64) / float(sr)
+    speech = 0.021 * math.sqrt(2.0) * np.sin(2.0 * np.pi * 350.0 * t)
+    noisy_speech = speech + rng.normal(0.0, 0.008, size=sr)
+    pcm_all = np.clip(np.rint(noisy_speech * 32767.0), -32768, 32767).astype(np.int16)
+
+    out_chunks = []
+    for i in range(0, pcm_all.size, frame):
+        out_chunks.append(mic.process(pcm_all[i : i + frame]))
+        assert mic._gate_gain == 1.0
+        assert mic._noise_floor <= 0.008
+
+    steady = np.concatenate(out_chunks[20:])
+    assert compute_rms(steady) >= 0.045
+    assert int(np.max(np.abs(steady))) < round(0.95 * 32767)
+
+
+def test_mic_preprocessor_hangover_holds_gate_across_100ms_pause() -> None:
+    sr = 16000
+    frame = 320
+    cfg = DspConfig(noise_gate_enabled=True, gate_hangover_ms=250.0)
+    mic = MicPreprocessor(sample_rate=sr, config=cfg)
+
+    speech = _sine_int16(400.0, sr, duration_s=0.2, amplitude=0.08)
+    for i in range(0, speech.size, frame):
+        mic.process(speech[i : i + frame])
+    assert mic._gate_gain == 1.0
+    agc_before_pause = mic._agc_gain
+
+    # 100 ms pause (5 x 20 ms) stays strictly inside 250 ms hangover.
+    pause = np.zeros(frame, dtype=np.int16)
+    for _ in range(5):
+        mic.process(pause)
+        assert mic._gate_gain == 1.0
+        assert mic._agc_gain == agc_before_pause
+
+    # After hangover expires, gate relaxes toward floor and AGC decays gently toward 1.0.
+    for _ in range(40):
+        mic.process(pause)
+    assert mic._gate_gain < 0.7
+    assert abs(mic._agc_gain - 1.0) < abs(agc_before_pause - 1.0)
+
+
+def test_mic_preprocessor_transparent_mode_hpf_and_limiter_only() -> None:
+    sr = 16000
+    frame = 320
+    mic = MicPreprocessor(sample_rate=sr, config=DspConfig(transparent=True))
+
+    speech = _sine_int16(1000.0, sr, duration_s=0.2, amplitude=0.03)
+    out = np.concatenate([mic.process(speech[i : i + frame]) for i in range(0, speech.size, frame)])
+    assert mic._gate_gain == 1.0
+    assert mic._agc_gain == 1.0
+    # 1 kHz voice passes through nearly unity with zero gating or AGC lift.
+    assert math.isclose(
+        compute_rms(out[frame * 2 :]),
+        compute_rms(speech[frame * 2 :]),
+        rel_tol=0.03,
+    )
+
+    # Loud transient still soft-limited safely below 0.95.
+    loud = _sine_int16(1000.0, sr, duration_s=0.06, amplitude=0.99)
+    loud_out = np.concatenate(
+        [mic.process(loud[i : i + frame]) for i in range(0, loud.size, frame)]
+    )
+    assert int(np.max(np.abs(loud_out))) <= round(0.95 * 32767) + 1
+    assert mic._gate_gain == 1.0
+    assert mic._agc_gain == 1.0
 
 
 def test_streaming_resampler_fallback_nonexact_ratio() -> None:

@@ -167,7 +167,11 @@ class AudioPlayback:
             "output",
             preferred_channels=self._config.channels,
         )
-        blocksize = max(1, (hw_rate * self._config.chunk_ms) // 1000)
+        blocksize = (
+            0
+            if self._config.low_latency_streams
+            else max(1, (hw_rate * self._config.chunk_ms) // 1000)
+        )
 
         self._device = device
         self._hw_rate = hw_rate
@@ -198,13 +202,22 @@ class AudioPlayback:
                 stream.close()
             raise
         self._stream = stream
+        raw_latency = getattr(stream, "latency", None)
+        actual_latency_ms = (
+            round(float(raw_latency) * 1000.0, 2)
+            if isinstance(raw_latency, (int, float)) and not isinstance(raw_latency, bool)
+            else None
+        )
         logger.info(
             "audio_playback_started",
             device=device.name,
             device_index=device.index,
+            hostapi=device.hostapi,
             hw_rate=hw_rate,
             hw_channels=hw_channels,
             source_rate=self._target_rate,
+            blocksize=blocksize,
+            actual_latency_ms=actual_latency_ms,
             low_latency=self._config.low_latency_streams,
         )
 

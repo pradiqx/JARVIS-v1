@@ -7,6 +7,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
+try:
+    from scipy.signal import lfilter as _scipy_lfilter
+except (ImportError, OSError):  # pragma: no cover - optional C-backed accelerator
+    _scipy_lfilter = None
+
 __all__ = [
     "BiquadHighPass",
     "DspConfig",
@@ -19,14 +24,15 @@ _FALLBACK_PHASES = 512
 _MAX_KERNEL_TAPS = 192
 _INITIAL_NOISE_FLOOR = 0.0025
 _MIN_NOISE_FLOOR = 0.0015
-_MAX_NOISE_FLOOR = 0.025
+_MAX_NOISE_FLOOR = 0.008
+_NOISE_UP_MAX_RATIO = 1.6
 _NOISE_DOWN_TAU_S = 0.12
 _NOISE_UP_QUIET_TAU_S = 0.60
-_NOISE_UP_SPEECH_TAU_S = 10.0
 _GATE_ATTACK_TAU_S = 0.008
 _GATE_RELEASE_TAU_S = 0.140
 _AGC_ATTACK_TAU_S = 0.120
 _AGC_RELEASE_TAU_S = 0.400
+_AGC_DECAY_TAU_S = 1.500
 _AGC_MIN_GAIN = 0.25
 _INV_INT16_SCALE = 1.0 / 32768.0
 _INT16_CLIP_LIMIT = 32767.0
@@ -37,13 +43,15 @@ class DspConfig:
     """Configuration for the streaming microphone DSP chain."""
 
     enabled: bool = True
+    transparent: bool = False
     hpf_hz: float = 80.0
-    noise_gate_enabled: bool = True
-    gate_floor_gain: float = 0.12
+    noise_gate_enabled: bool = False
+    gate_floor_gain: float = 0.45
     gate_open_multiplier: float = 2.8
+    gate_hangover_ms: float = 250.0
     agc_enabled: bool = True
     agc_target_rms: float = 0.09
-    agc_max_gain_db: float = 15.0
+    agc_max_gain_db: float = 9.0
     limiter_ceiling: float = 0.95
 
 
@@ -237,21 +245,37 @@ class BiquadHighPass:
         self._a1 = (-2.0 * cos_w0) / a0
         self._a2 = (1.0 - alpha) / a0
 
+        self._b = np.array([self._b0, self._b1, self._b2], dtype=np.float64)
+        self._a = np.array([1.0, self._a1, self._a2], dtype=np.float64)
+        self._zi = np.zeros(2, dtype=np.float64)
         self._z1 = 0.0
         self._z2 = 0.0
 
     def reset(self) -> None:
         """Reset filter delay states."""
+        self._zi.fill(0.0)
         self._z1 = 0.0
         self._z2 = 0.0
 
     def process(self, samples_f32: np.ndarray) -> np.ndarray:
-        """Filter a 1D float32 array in place of history state and return 1D float32."""
+        """Filter a 1D float32 array with persistent DF2T state and return 1D float32."""
         arr = np.asarray(samples_f32, dtype=np.float32)
         if arr.ndim != 1:
             raise ValueError(f"Expected 1D float32 array, got shape {arr.shape}")
         if arr.size == 0:
             return np.empty(0, dtype=np.float32)
+
+        if _scipy_lfilter is not None:
+            filtered, zi = _scipy_lfilter(
+                self._b,
+                self._a,
+                arr.astype(np.float64, copy=False),
+                zi=self._zi,
+            )
+            self._zi = zi
+            self._z1 = float(zi[0])
+            self._z2 = float(zi[1])
+            return np.asarray(filtered, dtype=np.float32)
 
         b0 = self._b0
         b1 = self._b1
@@ -271,6 +295,8 @@ class BiquadHighPass:
 
         self._z1 = z1
         self._z2 = z2
+        self._zi[0] = z1
+        self._zi[1] = z2
         return np.asarray(out, dtype=np.float32)
 
 
@@ -296,6 +322,7 @@ class MicPreprocessor:
 
         self._gate_floor_gain = min(1.0, max(0.0, float(self.config.gate_floor_gain)))
         self._gate_open_multiplier = max(1.0, float(self.config.gate_open_multiplier))
+        self._hangover_s = max(0.0, float(self.config.gate_hangover_ms)) / 1000.0
         self._agc_target_rms = max(1e-4, float(self.config.agc_target_rms))
         self._agc_max_gain = 10.0 ** (max(0.0, float(self.config.agc_max_gain_db)) / 20.0)
         self._limiter_ceiling = min(0.95, max(0.1, float(self.config.limiter_ceiling)))
@@ -303,14 +330,21 @@ class MicPreprocessor:
         self._limiter_headroom = self._limiter_ceiling - self._limiter_knee
 
         self._noise_floor = _INITIAL_NOISE_FLOOR
-        self._gate_gain = self._gate_floor_gain if self.config.noise_gate_enabled else 1.0
+        self._hangover_remaining_s = 0.0
+        self._gate_gain = self._initial_gate_gain()
         self._agc_gain = 1.0
 
+    def _initial_gate_gain(self) -> float:
+        if self.config.transparent or not self.config.noise_gate_enabled:
+            return 1.0
+        return self._gate_floor_gain
+
     def reset(self) -> None:
-        """Reset HPF, adaptive noise floor, gate envelope, and AGC gain."""
+        """Reset HPF, adaptive noise floor, gate hangover/envelope, and AGC gain."""
         self._hpf.reset()
         self._noise_floor = _INITIAL_NOISE_FLOOR
-        self._gate_gain = self._gate_floor_gain if self.config.noise_gate_enabled else 1.0
+        self._hangover_remaining_s = 0.0
+        self._gate_gain = self._initial_gate_gain()
         self._agc_gain = 1.0
 
     def process(self, samples_int16: np.ndarray) -> np.ndarray:
@@ -327,29 +361,42 @@ class MicPreprocessor:
         dt = float(n) / float(self.sample_rate)
 
         signal = self._hpf.process(arr.astype(np.float32) * _INV_INT16_SCALE)
+        if self.config.transparent:
+            limited = self._apply_soft_limiter(signal)
+            return np.clip(np.rint(limited * _INT16_CLIP_LIMIT), -32767.0, 32767.0).astype(
+                np.int16
+            )
+
         rms = math.sqrt(float(np.mean(np.multiply(signal, signal, dtype=np.float64))))
 
-        gate_threshold = self._noise_floor * self._gate_open_multiplier
-        speech_active = rms >= gate_threshold and rms > 1e-6
-
         if rms < self._noise_floor:
-            tau = _NOISE_DOWN_TAU_S
-        elif rms <= gate_threshold:
-            tau = _NOISE_UP_QUIET_TAU_S
-        else:
-            tau = _NOISE_UP_SPEECH_TAU_S
-        self._noise_floor = min(
-            _MAX_NOISE_FLOOR,
-            max(_MIN_NOISE_FLOOR, _smooth_step(self._noise_floor, rms, dt, tau)),
-        )
+            self._noise_floor = min(
+                _MAX_NOISE_FLOOR,
+                max(_MIN_NOISE_FLOOR, _smooth_step(self._noise_floor, rms, dt, _NOISE_DOWN_TAU_S)),
+            )
+        elif rms < self._noise_floor * _NOISE_UP_MAX_RATIO:
+            self._noise_floor = min(
+                _MAX_NOISE_FLOOR,
+                max(
+                    _MIN_NOISE_FLOOR,
+                    _smooth_step(self._noise_floor, rms, dt, _NOISE_UP_QUIET_TAU_S),
+                ),
+            )
 
-        # Recompute gate target against the updated floor so sudden onset opens promptly.
         gate_threshold = self._noise_floor * self._gate_open_multiplier
         speech_active = rms >= gate_threshold and rms > 1e-6
+        if speech_active:
+            self._hangover_remaining_s = self._hangover_s
+            in_hangover = False
+        elif self._hangover_remaining_s > 0.0:
+            self._hangover_remaining_s = max(0.0, self._hangover_remaining_s - dt)
+            in_hangover = True
+        else:
+            in_hangover = False
 
         prev_gate = self._gate_gain
         if self.config.noise_gate_enabled:
-            if rms >= gate_threshold:
+            if speech_active or in_hangover:
                 target_gate = 1.0
             elif rms <= 0.5 * gate_threshold:
                 target_gate = self._gate_floor_gain
@@ -358,6 +405,8 @@ class MicPreprocessor:
                 target_gate = self._gate_floor_gain + (1.0 - self._gate_floor_gain) * blend
             gate_tau = _GATE_ATTACK_TAU_S if target_gate > prev_gate else _GATE_RELEASE_TAU_S
             next_gate = _smooth_step(prev_gate, target_gate, dt, gate_tau)
+            if abs(target_gate - next_gate) < 1e-4:
+                next_gate = target_gate
         else:
             next_gate = 1.0
         self._gate_gain = next_gate
@@ -368,10 +417,12 @@ class MicPreprocessor:
             desired_gain = min(self._agc_max_gain, max(_AGC_MIN_GAIN, desired_gain))
             agc_tau = _AGC_ATTACK_TAU_S if desired_gain < prev_agc else _AGC_RELEASE_TAU_S
             next_agc = _smooth_step(prev_agc, desired_gain, dt, agc_tau)
-        elif not self.config.agc_enabled:
-            next_agc = 1.0
-        else:
+        elif self.config.agc_enabled and in_hangover:
             next_agc = prev_agc
+        elif self.config.agc_enabled:
+            next_agc = _smooth_step(prev_agc, 1.0, dt, _AGC_DECAY_TAU_S)
+        else:
+            next_agc = 1.0
         self._agc_gain = next_agc
 
         start_gain = prev_gate * prev_agc

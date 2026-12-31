@@ -1287,6 +1287,12 @@ class SessionManager:
                 not self._text_only and getattr(self._capture, "is_running", False)
             )
             pb_was_running = bool(getattr(self._playback, "is_running", False))
+            old_audio_task = self._audio_task
+            if old_audio_task is not None and old_audio_task is not asyncio.current_task():
+                old_audio_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await old_audio_task
+                self._audio_task = None
             if cap_was_running:
                 await self._capture.stop()
             if pb_was_running:
@@ -1307,6 +1313,12 @@ class SessionManager:
             self._preroll.clear()
             self._vad.reset()
             self._apply_smart_echo_guard(route.mode)
+            if (
+                self._running
+                and not self._text_only
+                and (self._audio_task is None or self._audio_task.done())
+            ):
+                self._audio_task = asyncio.create_task(self._audio_loop())
             return route
 
     async def connect_earbuds_mic(
@@ -1576,68 +1588,73 @@ class SessionManager:
         )
 
     async def _audio_loop(self) -> None:
-        async for frame in self._capture.frames():
-            if not self._running:
-                break
-            if self._muted:
-                continue
+        while self._running:
+            async for frame in self._capture.frames():
+                if not self._running:
+                    break
+                if self._muted:
+                    continue
 
-            state = self._state_machine.state
-            playback_bytes = self._playback.ring_buffer.available_bytes
-            playback_active = self._echo_guard.is_playback_active(playback_bytes)
+                state = self._state_machine.state
+                playback_bytes = self._playback.ring_buffer.available_bytes
+                playback_active = self._echo_guard.is_playback_active(playback_bytes)
 
-            if self._echo_guard.consume_just_finished():
-                self._preroll.clear()
-                self._vad.reset()
+                if self._echo_guard.consume_just_finished():
+                    self._preroll.clear()
+                    self._vad.reset()
 
-            if not playback_active:
-                self._preroll.append(frame)
-
-            if state == AssistantState.SLEEPING:
                 if not playback_active:
-                    hit = self._wake.process_pcm(frame)
-                    if hit is not None:
-                        await self._bus.publish(
-                            WakeWordDetectedEvent(
-                                phrase=hit.phrase,
-                                confidence=hit.confidence,
-                                source="brain.session_manager",
+                    self._preroll.append(frame)
+
+                if state == AssistantState.SLEEPING:
+                    if not playback_active:
+                        hit = self._wake.process_pcm(frame)
+                        if hit is not None:
+                            await self._bus.publish(
+                                WakeWordDetectedEvent(
+                                    phrase=hit.phrase,
+                                    confidence=hit.confidence,
+                                    source="brain.session_manager",
+                                )
                             )
-                        )
-                        await self.wake_up(reason=f"wake_word:{hit.phrase}")
-                continue
+                            await self.wake_up(reason=f"wake_word:{hit.phrase}")
+                    continue
 
-            if state == AssistantState.WARM_STANDBY:
-                if not playback_active and time.monotonic() >= self._connect_backoff_until:
-                    vad_res = self._vad.process_pcm(frame)
-                    if vad_res.speech_started or vad_res.is_speech:
-                        await self._bus.publish(SpeechStartEvent(source="brain.session_manager"))
-                        await self.resume_from_standby(replay_preroll=True)
-                continue
+                if state == AssistantState.WARM_STANDBY:
+                    if not playback_active and time.monotonic() >= self._connect_backoff_until:
+                        vad_res = self._vad.process_pcm(frame)
+                        if vad_res.speech_started or vad_res.is_speech:
+                            await self._bus.publish(
+                                SpeechStartEvent(source="brain.session_manager")
+                            )
+                            await self.resume_from_standby(replay_preroll=True)
+                    continue
 
-            if state in {
-                AssistantState.LISTENING,
-                AssistantState.THINKING_SPEAKING,
-                AssistantState.OFFLINE_MODE,
-            }:
-                decision = self._echo_guard.evaluate(frame, playback_bytes)
-                if decision.vad_result.speech_started:
-                    self._last_activity_ts = time.monotonic()
-                    await self._bus.publish(SpeechStartEvent(source="brain.session_manager"))
-                if decision.allow_forward and self._engine.is_connected:
-                    if decision.vad_result.is_speech:
+                if state in {
+                    AssistantState.LISTENING,
+                    AssistantState.THINKING_SPEAKING,
+                    AssistantState.OFFLINE_MODE,
+                }:
+                    decision = self._echo_guard.evaluate(frame, playback_bytes)
+                    if decision.vad_result.speech_started:
                         self._last_activity_ts = time.monotonic()
-                    await self._engine.send_audio(frame)
-                if decision.vad_result.speech_ended:
-                    self._last_activity_ts = time.monotonic()
-                    await self._bus.publish(SpeechEndEvent(source="brain.session_manager"))
-                    if state == AssistantState.OFFLINE_MODE and self._engine.is_connected:
-                        await self._engine.send_audio_end()
-                    if (
-                        self._ptt_turn_active
-                        and self._settings.audio.earbuds.mic_mode == "push_to_talk"
-                    ):
-                        self._spawn_bg_task(self._finish_earbuds_ptt(reason="speech_end"))
+                        await self._bus.publish(SpeechStartEvent(source="brain.session_manager"))
+                    if decision.allow_forward and self._engine.is_connected:
+                        if decision.vad_result.is_speech:
+                            self._last_activity_ts = time.monotonic()
+                        await self._engine.send_audio(frame)
+                    if decision.vad_result.speech_ended:
+                        self._last_activity_ts = time.monotonic()
+                        await self._bus.publish(SpeechEndEvent(source="brain.session_manager"))
+                        if state == AssistantState.OFFLINE_MODE and self._engine.is_connected:
+                            await self._engine.send_audio_end()
+                        if (
+                            self._ptt_turn_active
+                            and self._settings.audio.earbuds.mic_mode == "push_to_talk"
+                        ):
+                            self._spawn_bg_task(self._finish_earbuds_ptt(reason="speech_end"))
+            if self._running:
+                await asyncio.sleep(0.05)
 
     async def _idle_watchdog_loop(self) -> None:
         idle_limit = float(self._settings.lifecycle.warm_standby_idle_seconds)

@@ -55,7 +55,7 @@ class AudioConfig(BaseModel):
     rms_emit_hz: int = Field(default=25, ge=5, le=60)
     capture_queue_max_frames: int = Field(default=100, ge=10, le=1000)
     vad_threshold: float = Field(default=0.5, ge=0.05, le=0.95)
-    vad_silence_ms: int = Field(default=420, ge=150, le=3000)
+    vad_silence_ms: int = Field(default=550, ge=150, le=3000)
     preroll_ms: int = Field(default=500, ge=100, le=2000)
     echo_guard_mode: Literal["full_duplex", "adaptive_vad", "half_duplex"] = "half_duplex"
     echo_vad_threshold: float = Field(default=0.85, ge=0.3, le=0.99)
@@ -64,10 +64,10 @@ class AudioConfig(BaseModel):
     output_device: str | int | None = None
     dsp_enabled: bool = True
     dsp_hpf_hz: float = Field(default=80.0, ge=20.0, le=300.0)
-    dsp_noise_gate: bool = True
+    dsp_noise_gate: bool = False
     dsp_agc_enabled: bool = True
     dsp_agc_target_rms: float = Field(default=0.09, ge=0.02, le=0.3)
-    dsp_agc_max_gain_db: float = Field(default=15.0, ge=0.0, le=24.0)
+    dsp_agc_max_gain_db: float = Field(default=9.0, ge=0.0, le=24.0)
     smart_echo_guard: bool = True
     low_latency_streams: bool = True
     earbuds: EarbudsConfig = Field(default_factory=EarbudsConfig)

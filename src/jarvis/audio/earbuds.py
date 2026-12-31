@@ -360,6 +360,55 @@ def detect_bluetooth_earbuds(
     return results
 
 
+def _promote_to_wasapi(
+    device: AudioDeviceInfo,
+    candidates: list[AudioDeviceInfo],
+    kind: StreamKind,
+) -> AudioDeviceInfo:
+    """Promote a DirectSound/MME endpoint to its matching clean Windows WASAPI endpoint."""
+    if _hostapi_priority(device.hostapi) not in {1, 2}:
+        return device
+    dev_norm = " ".join(device.name.lower().split())
+    if not dev_norm:
+        return device
+    allow_prefix = len(device.name) >= 30 or ("(" in dev_norm and not dev_norm.endswith(")"))
+
+    matches: list[tuple[tuple[int, int, int, int], AudioDeviceInfo]] = []
+    for cand in candidates:
+        if _hostapi_priority(cand.hostapi) != 0:
+            continue
+        cand_norm = " ".join(cand.name.lower().split())
+        is_exact = cand_norm == dev_norm
+        if not is_exact and not (allow_prefix and cand_norm.startswith(dev_norm)):
+            continue
+        is_default = cand.is_default_input if kind == "input" else cand.is_default_output
+        matches.append(
+            (
+                (
+                    0 if is_exact else 1,
+                    0 if is_default else 1,
+                    abs(len(cand_norm) - len(dev_norm)),
+                    cand.index,
+                ),
+                cand,
+            )
+        )
+    if not matches:
+        return device
+    matches.sort(key=lambda item: item[0])
+    promoted = matches[0][1]
+    if promoted.index != device.index:
+        logger.debug(
+            "earbuds_endpoint_promoted_to_wasapi",
+            kind=kind,
+            from_index=device.index,
+            from_hostapi=device.hostapi,
+            to_index=promoted.index,
+            to_name=promoted.name,
+        )
+    return promoted
+
+
 def _find_explicit_device(
     spec: str | int | None,
     kind: StreamKind,
@@ -371,7 +420,10 @@ def _find_explicit_device(
     candidates.sort(key=lambda d: (_hostapi_priority(d.hostapi), d.index))
     if isinstance(spec, int) or (isinstance(spec, str) and spec.strip().lstrip("-").isdigit()):
         idx = int(spec)
-        return next((d for d in candidates if d.index == idx), None)
+        found = next((d for d in candidates if d.index == idx), None)
+        if found is None or _hostapi_priority(found.hostapi) == 0:
+            return found
+        return _promote_to_wasapi(found, candidates, kind)
     needle = str(spec).strip().lower()
     return next((d for d in candidates if needle in d.name.lower()), None)
 

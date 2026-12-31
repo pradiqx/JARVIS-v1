@@ -26,6 +26,11 @@ from jarvis.core.events import AudioLevelEvent, SystemAlertEvent
 logger = get_logger("jarvis.audio.capture")
 
 
+def _is_hfp_device(device: AudioDeviceInfo) -> bool:
+    name_low = device.name.lower()
+    return "headset" in name_low or "hands-free" in name_low
+
+
 class AudioCapture:
     """Async microphone stream capturing 16 kHz 16-bit LE mono PCM frames."""
 
@@ -75,7 +80,7 @@ class AudioCapture:
             config=self._build_dsp_config(),
         )
 
-    def _build_dsp_config(self) -> DspConfig:
+    def _build_dsp_config(self, *, transparent: bool = False) -> DspConfig:
         return DspConfig(
             enabled=self._config.dsp_enabled,
             hpf_hz=self._config.dsp_hpf_hz,
@@ -83,6 +88,7 @@ class AudioCapture:
             agc_enabled=self._config.dsp_agc_enabled,
             agc_target_rms=self._config.dsp_agc_target_rms,
             agc_max_gain_db=self._config.dsp_agc_max_gain_db,
+            transparent=transparent,
         )
 
     @property
@@ -189,7 +195,17 @@ class AudioCapture:
             "input",
             preferred_channels=self._config.channels,
         )
-        blocksize = max(1, (hw_rate * self._config.chunk_ms) // 1000)
+        blocksize = (
+            0
+            if self._config.low_latency_streams
+            else max(1, (hw_rate * self._config.chunk_ms) // 1000)
+        )
+        is_hfp = _is_hfp_device(device)
+        dsp_profile = (
+            "disabled"
+            if not self._config.dsp_enabled
+            else ("hfp_transparent" if is_hfp else "full")
+        )
 
         self._device = device
         self._hw_rate = hw_rate
@@ -200,7 +216,7 @@ class AudioCapture:
         self._resampler = StreamingResampler(hw_rate, self._target_rate)
         self._preprocessor = MicPreprocessor(
             sample_rate=self._target_rate,
-            config=self._build_dsp_config(),
+            config=self._build_dsp_config(transparent=is_hfp),
         )
         self._last_logged_overflow = self._overflow_count
 
@@ -222,15 +238,25 @@ class AudioCapture:
                 stream.close()
             raise
         self._stream = stream
+        raw_latency = getattr(stream, "latency", None)
+        actual_latency_ms = (
+            round(float(raw_latency) * 1000.0, 2)
+            if isinstance(raw_latency, (int, float)) and not isinstance(raw_latency, bool)
+            else None
+        )
         logger.info(
             "audio_capture_started",
             device=device.name,
             device_index=device.index,
+            hostapi=device.hostapi,
             hw_rate=hw_rate,
             hw_channels=hw_channels,
             target_rate=self._target_rate,
+            blocksize=blocksize,
+            actual_latency_ms=actual_latency_ms,
             low_latency=self._config.low_latency_streams,
             dsp_enabled=self._config.dsp_enabled,
+            dsp_profile=dsp_profile,
         )
 
     def _open_stream(self, *, allow_default_fallback: bool = False) -> None:

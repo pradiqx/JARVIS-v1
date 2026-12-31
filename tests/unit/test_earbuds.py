@@ -353,3 +353,63 @@ def test_cli_audio_connect_mic_mode_and_ptt_subparsers() -> None:
     assert ns2.cli_action == "mic-mode" and ns2.mic_mode == "push_to_talk"
     ns3 = parser.parse_args(["audio", "ptt"])
     assert ns3.cli_action == "ptt"
+
+
+def test_find_explicit_device_promotes_directsound_and_mme_to_wasapi() -> None:
+    from jarvis.audio.earbuds import _find_explicit_device
+
+    catalog = [
+        AudioDeviceInfo(
+            index=3,
+            name="Headphones (OnePlus Nord Buds 4",
+            hostapi="MME",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_samplerate=44100,
+            is_default_input=False,
+            is_default_output=False,
+        ),
+        AudioDeviceInfo(
+            index=10,
+            name="Headphones (OnePlus Nord Buds 4 Pro)",
+            hostapi="Windows DirectSound",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_samplerate=48000,
+            is_default_input=False,
+            is_default_output=False,
+        ),
+        AudioDeviceInfo(
+            index=12,
+            name="Headphones (OnePlus Nord Buds 4 Pro)",
+            hostapi="Windows WASAPI",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_samplerate=48000,
+            is_default_input=False,
+            is_default_output=False,
+        ),
+        AudioDeviceInfo(
+            index=15,
+            name="Speakers (USB DAC Only)",
+            hostapi="Windows DirectSound",
+            max_input_channels=0,
+            max_output_channels=2,
+            default_samplerate=48000,
+            is_default_input=False,
+            is_default_output=False,
+        ),
+    ]
+
+    promoted_ds = _find_explicit_device(10, "output", catalog)
+    assert promoted_ds is not None and promoted_ds.index == 12
+    assert promoted_ds.hostapi == "Windows WASAPI"
+
+    promoted_mme = _find_explicit_device("3", "output", catalog)
+    assert promoted_mme is not None and promoted_mme.index == 12
+    assert promoted_mme.hostapi == "Windows WASAPI"
+
+    # No matching WASAPI endpoint exists -> retain original DirectSound device.
+    unmatched = _find_explicit_device(15, "output", catalog)
+    assert unmatched is not None and unmatched.index == 15
+    assert unmatched.hostapi == "Windows DirectSound"

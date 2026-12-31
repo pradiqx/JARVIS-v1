@@ -674,3 +674,135 @@ async def test_playback_low_latency_and_stateful_resampler() -> None:
     await play_retry.start()
     assert retry_calls == [2]
     await play_retry.stop()
+
+
+async def test_capture_uses_blocksize_zero_and_hfp_transparent_dsp() -> None:
+    from jarvis.audio.capture import AudioCapture
+    from jarvis.config.settings import AudioConfig
+
+    hfp_mic = AudioDeviceInfo(
+        index=15,
+        name="Headset (OnePlus Nord Buds 4 Pro)",
+        hostapi="Windows WASAPI",
+        max_input_channels=1,
+        max_output_channels=0,
+        default_samplerate=16000,
+        is_default_input=False,
+        is_default_output=False,
+    )
+    sys_mic = AudioDeviceInfo(
+        index=14,
+        name="Microphone Array (Intel® Smart Sound Technology for Digital Microphones)",
+        hostapi="Windows WASAPI",
+        max_input_channels=2,
+        max_output_channels=0,
+        default_samplerate=48000,
+        is_default_input=True,
+        is_default_output=False,
+    )
+    devs = [sys_mic, hfp_mic]
+    stream_kwargs: list[dict[str, object]] = []
+
+    class _FakeStream:
+        latency = 0.022
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def _factory(**kwargs: object) -> _FakeStream:
+        stream_kwargs.append(dict(kwargs))
+        return _FakeStream()
+
+    def _resolver(
+        spec: str | int | None, kind: str, **_kwargs: object
+    ) -> tuple[AudioDeviceInfo, bool]:
+        return resolve_device(spec, kind, devices=devs)  # type: ignore[arg-type]
+
+    cfg = AudioConfig(input_device=15, low_latency_streams=True, dsp_enabled=True)
+    cap = AudioCapture(
+        cfg,
+        stream_factory=_factory,
+        device_resolver=_resolver,
+        format_negotiator=lambda d, _r, _k, preferred_channels=1: (d.default_samplerate, 1),
+    )
+
+    await cap.start()
+    assert stream_kwargs[0]["blocksize"] == 0
+    assert stream_kwargs[0]["latency"] == "low"
+    assert cap._preprocessor.config.transparent is True
+
+    await cap.switch_device(14)
+    assert stream_kwargs[1]["blocksize"] == 0
+    assert cap._preprocessor.config.transparent is False
+    await cap.stop()
+
+    cfg_fixed = AudioConfig(input_device=14, low_latency_streams=False, chunk_ms=20)
+    cap_fixed = AudioCapture(
+        cfg_fixed,
+        stream_factory=_factory,
+        device_resolver=_resolver,
+        format_negotiator=lambda d, _r, _k, preferred_channels=1: (48000, 1),
+    )
+    await cap_fixed.start()
+    assert stream_kwargs[2]["blocksize"] == 960
+    assert "latency" not in stream_kwargs[2]
+    await cap_fixed.stop()
+
+
+async def test_playback_uses_blocksize_zero_when_low_latency() -> None:
+    from jarvis.audio.playback import AudioPlayback
+    from jarvis.config.settings import AudioConfig
+
+    devs = _sample_devices()
+    stream_kwargs: list[dict[str, object]] = []
+
+    class _FakeStream:
+        latency = 0.021
+
+        def start(self) -> None:
+            return None
+
+        def stop(self) -> None:
+            return None
+
+        def close(self) -> None:
+            return None
+
+    def _factory(**kwargs: object) -> _FakeStream:
+        stream_kwargs.append(dict(kwargs))
+        return _FakeStream()
+
+    def _resolver(
+        spec: str | int | None, kind: str, **_kwargs: object
+    ) -> tuple[AudioDeviceInfo, bool]:
+        return resolve_device(spec, kind, devices=devs)  # type: ignore[arg-type]
+
+    cfg = AudioConfig(output_device=1, low_latency_streams=True)
+    play = AudioPlayback(
+        cfg,
+        stream_factory=_factory,
+        device_resolver=_resolver,
+        format_negotiator=lambda d, _r, _k, preferred_channels=1: (48000, 1),
+    )
+    await play.start()
+    assert stream_kwargs[0]["blocksize"] == 0
+    assert stream_kwargs[0]["latency"] == "low"
+    await play.stop()
+
+    cfg_fixed = AudioConfig(output_device=1, low_latency_streams=False, chunk_ms=20)
+    play_fixed = AudioPlayback(
+        cfg_fixed,
+        stream_factory=_factory,
+        device_resolver=_resolver,
+        format_negotiator=lambda d, _r, _k, preferred_channels=1: (48000, 1),
+    )
+    await play_fixed.start()
+    assert stream_kwargs[1]["blocksize"] == 960
+    assert "latency" not in stream_kwargs[1]
+    await play_fixed.stop()
