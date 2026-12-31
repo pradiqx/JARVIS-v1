@@ -14,10 +14,18 @@ import httpx
 import psutil
 
 from jarvis.audio import list_audio_devices
+from jarvis.audio.bt_hfp import diagnose_hfp_endpoint
+from jarvis.audio.earbuds import (
+    detect_bluetooth_earbuds,
+    filter_clean_endpoints,
+    is_clean_endpoint,
+    resolve_mode_devices,
+)
 from jarvis.brain.voices import list_prebuilt_voices
 from jarvis.config.logging_setup import get_logger, redact_text
 from jarvis.config.settings import JarvisSettings, describe_gemini_key_source
 from jarvis.connectors.manager import CustomConnectorRecord
+from jarvis.core.native_accel import rs_module
 from jarvis.mcp_client.client_manager import MCPServerRecord
 from jarvis.memory.profile_store import ProfileFact, ProfileHistoryEntry
 from jarvis.onboarding.desktop import OnboardingCheckItem
@@ -94,6 +102,20 @@ def collect_audio_devices(
     sel_out_label = "System Default Speaker"
 
     for dev in devices:
+        if not is_clean_endpoint(dev):
+            if (
+                dev.max_input_channels > 0
+                and sel_in is not None
+                and (str(sel_in) == str(dev.index) or sel_in == dev.name)
+            ):
+                sel_in_label = f"System Default Microphone (saved #{dev.index} unavailable)"
+            if (
+                dev.max_output_channels > 0
+                and sel_out is not None
+                and (str(sel_out) == str(dev.index) or sel_out == dev.name)
+            ):
+                sel_out_label = f"System Default Speaker (saved #{dev.index} unavailable)"
+            continue
         if dev.max_input_channels > 0:
             is_sel = (
                 (str(sel_in) == str(dev.index) or sel_in == dev.name)
@@ -133,6 +155,69 @@ def collect_audio_devices(
     return inputs, outputs, sel_in_label, sel_out_label
 
 
+def collect_earbuds_state_sync(settings: JarvisSettings) -> dict[str, Any]:
+    """Collect Bluetooth earbuds detection, clean endpoints, and active route status."""
+    eb = settings.audio.earbuds
+    target = (eb.target_device_name or "OnePlus Nord Buds 4 Pro").strip()
+    try:
+        catalog = list_audio_devices()
+    except Exception:
+        catalog = []
+    detected = detect_bluetooth_earbuds(target_name=target, devices=catalog)
+    target_info = next((d for d in detected if d.is_target), None)
+    route = resolve_mode_devices(settings, devices=catalog, pnp_rows=[])
+    hfp_diag = diagnose_hfp_endpoint(target)
+    mic_opts = filter_clean_endpoints("input", devices=catalog)
+    spk_opts = filter_clean_endpoints("output", devices=catalog)
+
+    if target_info is not None:
+        conn_status = target_info.status
+        is_connected = target_info.is_connected
+        mic_active = target_info.input_active
+        out_active = target_info.output_active
+        hfp_out_active = target_info.hfp_output_active
+        info_text = target_info.profile_note
+        hostapi = target_info.hostapi
+    else:
+        conn_status = "Not Detected"
+        is_connected = False
+        mic_active = False
+        out_active = False
+        hfp_out_active = False
+        info_text = (
+            f"Pair or connect '{target}' in Windows Bluetooth settings, then click Refresh Devices."
+        )
+        hostapi = ""
+
+    return {
+        "mode": str(eb.mode),
+        "targetName": target,
+        "connected": bool(is_connected),
+        "statusText": conn_status,
+        "deviceInfo": info_text,
+        "hostapi": hostapi,
+        "micActive": bool(mic_active),
+        "outputActive": bool(out_active),
+        "hfpOutputActive": bool(hfp_out_active),
+        "autoFallback": bool(eb.auto_fallback_to_system),
+        "micMode": str(eb.mic_mode),
+        "pttHotkey": str(eb.ptt_hotkey),
+        "pairHfpOutput": bool(eb.pair_hfp_output_with_mic),
+        "autoWatchHfp": bool(eb.auto_watch_hfp),
+        "hfpState": str(hfp_diag.capture_state),
+        "hfpSummary": str(hfp_diag.summary),
+        "hfpHint": str(hfp_diag.hint),
+        "waitingForHfpMic": bool(route.waiting_for_hfp_mic),
+        "selectedInput": "" if eb.input_device is None else str(eb.input_device),
+        "selectedOutput": "" if eb.output_device is None else str(eb.output_device),
+        "routeMessage": route.message,
+        "hybridMicFallback": bool(route.hybrid_mic_fallback),
+        "devices": [d.to_dict() for d in detected],
+        "micOptions": mic_opts,
+        "speakerOptions": spk_opts,
+    }
+
+
 def collect_voices_sync(
     settings: JarvisSettings,
     *,
@@ -163,20 +248,44 @@ def collect_voices_sync(
 
 def collect_telemetry_sync(settings: JarvisSettings) -> dict[str, Any]:
     """Gather real local CPU, RAM, Battery, Disk, Uptime, Ollama, and Key telemetry."""
-    cpu_pct = float(psutil.cpu_percent(interval=None))
-    vm = psutil.virtual_memory()
-    ram_used_gb = round((vm.total - vm.available) / (1024**3), 2)
-    ram_total_gb = round(vm.total / (1024**3), 2)
-
+    cpu_pct: float
+    ram_pct: float
+    ram_used_gb: float
+    ram_total_gb: float
     battery_pct = -1
     battery_plugged = False
-    try:
-        batt = psutil.sensors_battery()
-        if batt is not None:
-            battery_pct = round(batt.percent)
-            battery_plugged = bool(batt.power_plugged)
-    except Exception as exc:
-        logger.debug("battery_telemetry_unavailable", error=repr(exc))
+
+    rs_snap: dict[str, Any] | None = None
+    rs = rs_module()
+    if rs is not None:
+        try:
+            drive_root = Path.cwd().anchor or "C:\\"
+            rs_snap = rs.get_system_status_fast(drive_root)
+        except OSError:
+            rs_snap = None
+
+    if rs_snap is not None:
+        cpu_pct = float(rs_snap["cpu_percent"])
+        ram_pct = float(rs_snap["ram_percent"])
+        ram_used_gb = round(float(rs_snap["ram_used_gb"]), 2)
+        ram_total_gb = round(float(rs_snap["ram_total_gb"]), 2)
+        batt_val = rs_snap.get("battery_percent")
+        if batt_val is not None:
+            battery_pct = round(float(batt_val))
+            battery_plugged = bool(rs_snap.get("battery_plugged"))
+    else:
+        cpu_pct = float(psutil.cpu_percent(interval=None))
+        vm = psutil.virtual_memory()
+        ram_pct = float(vm.percent)
+        ram_used_gb = round((vm.total - vm.available) / (1024**3), 2)
+        ram_total_gb = round(vm.total / (1024**3), 2)
+        try:
+            batt = psutil.sensors_battery()
+            if batt is not None:
+                battery_pct = round(batt.percent)
+                battery_plugged = bool(batt.power_plugged)
+        except Exception as exc:
+            logger.debug("battery_telemetry_unavailable", error=repr(exc))
 
     disks: list[dict[str, Any]] = []
     seen_mounts: set[str] = set()
@@ -225,7 +334,7 @@ def collect_telemetry_sync(settings: JarvisSettings) -> dict[str, Any]:
 
     return {
         "cpuPercent": round(cpu_pct, 1),
-        "ramPercent": round(float(vm.percent), 1),
+        "ramPercent": round(ram_pct, 1),
         "ramUsedGb": ram_used_gb,
         "ramTotalGb": ram_total_gb,
         "batteryPercent": battery_pct,
@@ -276,6 +385,22 @@ def read_tail_logs_sync(
 
 def collect_running_windows_sync(query: str = "") -> list[dict[str, Any]]:
     """Enumerate live visible desktop windows."""
+    rs = rs_module()
+    if rs is not None:
+        try:
+            rs_wins = rs.list_running_windows_fast(query.strip())
+            return [
+                {
+                    "hwnd": int(w["hwnd"]),
+                    "title": str(w["title"]),
+                    "processName": str(w["process_name"]),
+                    "pid": int(w["pid"]),
+                }
+                for w in rs_wins
+            ][:100]
+        except OSError:
+            pass
+
     backend = WindowsAppLauncherBackend()
     wins = backend.list_running_windows()
     needle = query.strip().lower()
@@ -472,6 +597,64 @@ def format_rest_rows(records: list[CustomConnectorRecord]) -> list[dict[str, Any
     ]
 
 
+ACTION_TIER_CATEGORY_ORDER: tuple[str, ...] = (
+    "System & Power",
+    "Apps & Windows",
+    "Files & Clipboard",
+    "Shell & Scripts",
+    "UI Automation",
+    "Browser",
+    "Vision & OCR",
+    "Web & Weather",
+    "Memory & RAG",
+    "Productivity",
+    "Workflows",
+    "Office & Desktop",
+    "Assistant Core",
+    "Plugins",
+    "MCP Servers",
+    "Connectors",
+    "Other",
+)
+
+_MODULE_CATEGORY_MAP: dict[str, str] = {
+    "system_control": "System & Power",
+    "apps_launcher": "Apps & Windows",
+    "files_clipboard": "Files & Clipboard",
+    "shell_runner": "Shell & Scripts",
+    "ui_automation": "UI Automation",
+    "semantic_uia": "UI Automation",
+    "browser_cdp": "Browser",
+    "screen_vision": "Vision & OCR",
+    "winrt_ocr": "Vision & OCR",
+    "web_tools": "Web & Weather",
+    "rag_tools": "Memory & RAG",
+    "memory_tools": "Memory & RAG",
+    "productivity": "Productivity",
+    "workflows_tool": "Workflows",
+    "desktop_bridges": "Office & Desktop",
+    "assistant_meta": "Assistant Core",
+}
+
+
+def classify_tool_category(tool: BaseTool) -> str:
+    """Map a registered BaseTool to a clean human category for Action Tiers."""
+    name = tool.name.lower()
+    module = type(tool).__module__.lower()
+    if name.startswith("mcp_") or "mcp_client" in module:
+        return "MCP Servers"
+    if name.startswith("conn_") or "connectors" in module:
+        return "Connectors"
+    if name.startswith("plugin_") or "plugins" in module:
+        return "Plugins"
+    tail = module.rsplit(".", 1)[-1]
+    if tail in _MODULE_CATEGORY_MAP:
+        return _MODULE_CATEGORY_MAP[tail]
+    if any(k in name for k in ("memory", "remember", "recall", "forget", "incognito")):
+        return "Memory & RAG"
+    return "Other"
+
+
 def format_tool_rows(
     tools: list[BaseTool],
     policy_engine: SecurityPolicyEngine,
@@ -483,19 +666,31 @@ def format_tool_rows(
     disabled = policy_engine.disabled_tool_names()
     rows: list[dict[str, Any]] = []
     for t in sorted(tools, key=lambda x: x.name):
-        if needle and needle not in t.name.lower() and needle not in t.description.lower():
+        category = classify_tool_category(t)
+        if (
+            needle
+            and needle not in t.name.lower()
+            and needle not in t.description.lower()
+            and needle not in category.lower()
+        ):
             continue
         override = policy_engine.get_tool_tier_override(t.name)
-        effective = override or t.risk_tier.value
+        preset_tier = policy_engine.get_preset_tier_override(t.name)
+        baseline_tier = policy_engine.get_baseline_tier(t.name, t.risk_tier)
+        effective = policy_engine.get_effective_tier(t.name, t.risk_tier)
         schema = t.args_schema.model_json_schema()
         props = schema.get("properties") or {}
         rows.append(
             {
                 "name": t.name,
+                "category": category,
                 "description": t.description,
                 "riskTier": t.risk_tier.value,
+                "presetTier": str(preset_tier or ""),
+                "baselineTier": baseline_tier,
                 "tierOverride": str(override or ""),
                 "effectiveTier": effective,
+                "isCustom": override is not None,
                 "disabled": t.name in disabled or effective == "disabled",
                 "argCount": len(props),
                 "argsSummary": ", ".join(props.keys()) if props else "No parameters",
@@ -503,6 +698,74 @@ def format_tool_rows(
             }
         )
     return rows
+
+
+def build_action_tier_groups(
+    tools: list[BaseTool],
+    policy_engine: SecurityPolicyEngine,
+    *,
+    query: str = "",
+    tier_filter: str = "all",
+) -> tuple[list[dict[str, Any]], int, str]:
+    """Build ordered category groups, custom override count, and summary text for QML."""
+    all_rows = format_tool_rows(tools, policy_engine, query="")
+    counts = {"safe": 0, "confirm": 0, "restricted": 0, "disabled": 0}
+    custom_total = 0
+    for row in all_rows:
+        eff = str(row["effectiveTier"])
+        if eff in counts:
+            counts[eff] += 1
+        if row["isCustom"]:
+            custom_total += 1
+    summary = (
+        f"{len(all_rows)} actions · {counts['safe']} T1 · {counts['confirm']} T2 · "
+        f"{counts['restricted']} T3 · {counts['disabled']} Off · {custom_total} custom"
+    )
+
+    needle = query.strip().lower()
+    filt = tier_filter.strip().lower() or "all"
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for row in all_rows:
+        if needle and (
+            needle not in row["name"].lower()
+            and needle not in row["description"].lower()
+            and needle not in row["category"].lower()
+        ):
+            continue
+        if filt == "custom" and not row["isCustom"]:
+            continue
+        if filt in {"safe", "confirm", "restricted", "disabled"} and row["effectiveTier"] != filt:
+            continue
+        grouped.setdefault(row["category"], []).append(row)
+
+    ordered_keys = [c for c in ACTION_TIER_CATEGORY_ORDER if c in grouped]
+    ordered_keys.extend(sorted(k for k in grouped if k not in ACTION_TIER_CATEGORY_ORDER))
+    groups: list[dict[str, Any]] = []
+    for cat in ordered_keys:
+        items = grouped[cat]
+        cat_custom = sum(1 for r in items if r["isCustom"])
+        groups.append(
+            {
+                "category": cat,
+                "count": len(items),
+                "customCount": cat_custom,
+                "tools": [
+                    {
+                        "name": r["name"],
+                        "category": r["category"],
+                        "description": r["description"],
+                        "riskTier": r["riskTier"],
+                        "presetTier": r["presetTier"],
+                        "baselineTier": r["baselineTier"],
+                        "tierOverride": r["tierOverride"],
+                        "effectiveTier": r["effectiveTier"],
+                        "isCustom": r["isCustom"],
+                    }
+                    for r in items
+                ],
+            }
+        )
+    return groups, custom_total, summary
 
 
 def format_workflow_rows(items: list[WorkflowStatusSnapshot]) -> list[dict[str, Any]]:

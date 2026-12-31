@@ -80,11 +80,15 @@ def test_onboarding_preflight_checks_shortcuts_and_autostart(
     assert res.icon_path.exists()
     assert len(invoked_cmds) == 1
     assert "WScript.Shell" in invoked_cmds[0][-1]
-    assert "-m jarvis.main --gui" in invoked_cmds[0][-1]
+    assert "-m jarvis.main --app" in invoked_cmds[0][-1]
+
+    res_gui = svc.install_shortcuts(desktop=True, start_menu=False, launch_mode="gui")
+    assert res_gui.desktop_path == fake_desktop / "JARVIS.lnk"
+    assert "-m jarvis.main --gui" in invoked_cmds[1][-1]
 
     assert svc.set_autostart(True) is True
     assert "JARVIS" in fake_reg.entries
-    assert "--start-sleeping" in fake_reg.entries["JARVIS"]
+    assert "--app --start-sleeping" in fake_reg.entries["JARVIS"]
 
     after_checks = {c.id: c for c in svc.collect_preflight_checks()}
     assert after_checks["shortcuts"].status == "ok"
@@ -99,14 +103,20 @@ def test_onboarding_preflight_checks_shortcuts_and_autostart(
     assert reloaded.onboarding.completed is True
     assert reloaded.onboarding.desktop_shortcut_created is True
     assert reloaded.onboarding.autostart_enabled is False
+    assert reloaded.onboarding.launch_mode == "app"
 
 
 def test_packaging_scripts_and_spec_exist() -> None:
     root = Path(__file__).resolve().parents[2]
     ps_install = (root / "scripts" / "install_desktop_shortcut.ps1").read_text(encoding="utf-8")
+    ps_boot = (root / "scripts" / "bootstrap_windows.ps1").read_text(encoding="utf-8")
+    iss_text = (root / "scripts" / "installer.iss").read_text(encoding="utf-8")
     spec_text = (root / "scripts" / "jarvis.spec").read_text(encoding="utf-8")
     assert "pythonw.exe" in ps_install
-    assert "-m jarvis.main --gui" in ps_install
+    assert '$Mode = "app"' in ps_install
+    assert "-m jarvis.main --$Mode" in ps_install
+    assert "uv" in ps_boot and "install_desktop_shortcut.ps1" in ps_boot
+    assert "pythonw.exe" in iss_text and "--app" in iss_text
     assert "WinError 4551" in spec_text
     assert "jarvis/web/static" in spec_text
     assert "jarvis.web" in spec_text and "jarvis.tray" in spec_text

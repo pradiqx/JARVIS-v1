@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
+
+from jarvis.core.native_accel import rs_module
 
 
 def bytes_to_int16(pcm_bytes: bytes) -> np.ndarray:
@@ -35,8 +39,17 @@ def compute_rms(samples: np.ndarray) -> float:
     """Return normalized RMS amplitude in [0.0, 1.0] for int16 PCM samples."""
     if samples.size == 0:
         return 0.0
-    float_samples = samples.astype(np.float32)
-    rms = float(np.sqrt(np.mean(float_samples * float_samples)) / 32768.0)
+    rs = rs_module()
+    if rs is not None and samples.dtype == np.dtype("<i2"):
+        rms = float(rs.compute_rms_bytes(samples.tobytes()))
+        return min(1.0, max(0.0, rms))
+    if samples.dtype == np.int16 and samples.flags.c_contiguous:
+        flat = samples.ravel()
+        sum_sq = float(np.square(flat, dtype=np.int64).sum())
+        rms = math.sqrt(sum_sq / float(flat.size)) / 32768.0
+        return min(1.0, max(0.0, rms))
+    float_samples = samples.astype(np.float64, copy=False)
+    rms = math.sqrt(float(np.mean(float_samples * float_samples))) / 32768.0
     return min(1.0, max(0.0, rms))
 
 
@@ -55,6 +68,17 @@ def resample_pcm16(
         if len(pcm_bytes) % 2 != 0:
             raise ValueError(f"PCM16 byte buffer length must be even, got {len(pcm_bytes)}")
         return pcm_bytes
+
+    if len(pcm_bytes) % 2 != 0:
+        raise ValueError(f"PCM16 byte buffer length must be even, got {len(pcm_bytes)}")
+
+    rs = rs_module()
+    if rs is not None:
+        eff_channels = channels if channels > 1 else 1
+        raw = pcm_bytes if isinstance(pcm_bytes, bytes) else bytes(pcm_bytes)
+        if src_rate == dst_rate:
+            return bytes(rs.downmix_to_mono_int16_bytes(raw, eff_channels))
+        return bytes(rs.resample_pcm16_bytes(raw, src_rate, dst_rate, eff_channels))
 
     mono = downmix_to_mono_int16(bytes_to_int16(pcm_bytes), channels=channels)
     if mono.size == 0:
@@ -85,6 +109,10 @@ def apply_fade_out_int16(samples: np.ndarray) -> np.ndarray:
     """Apply a linear 1.0 -> 0.0 fade-out ramp to prevent clicks on barge-in flush."""
     if samples.size == 0:
         return np.empty(0, dtype=np.int16)
+    rs = rs_module()
+    if rs is not None and samples.dtype == np.dtype("<i2"):
+        faded_bytes = rs.apply_fade_out_bytes(samples.tobytes())
+        return np.frombuffer(faded_bytes, dtype="<i2").copy()
     ramp = np.linspace(1.0, 0.0, samples.size, dtype=np.float32)
     faded = samples.astype(np.float32) * ramp
     return np.clip(np.rint(faded), -32768, 32767).astype("<i2")

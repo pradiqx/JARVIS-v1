@@ -106,3 +106,15 @@ def test_workflow_stores_and_path_guard_protection(
     recent = run_store.recent_runs(workflow_id="daily_status", limit=50)
     assert len(recent) == 20
     assert recent[0].summary == "run 24"
+
+
+def test_voice_phrase_trigger_validation_and_tanglish_normalization() -> None:
+    trig = WorkflowTriggerSpec(
+        type="voice_phrase",
+        voice_phrases=["Morning Briefing!", "வணக்கம் update", "morning briefing"],
+    )
+    assert trig.voice_phrases == ["morning briefing", "vanakkam update"]
+    assert trig.summary().startswith('voice: "morning briefing"')
+
+    with pytest.raises(ValueError, match="phrase"):
+        WorkflowTriggerSpec(type="voice_phrase", voice_phrases=["   ", "!!!"])

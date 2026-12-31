@@ -145,12 +145,19 @@ Item {
                         iconName: "check"
                         text: "Save & Connect"
                         variant: "primary"
+                        enabled: jarvisBridge ? !jarvisBridge.actionBusy : true
                         onClicked: {
                             if (jarvisBridge) {
                                 jarvisBridge.configureGallerySecrets(root.setupPresetId, JSON.stringify(root.setupValues), true)
-                                root.setupPresetId = ""
                             }
                         }
+                    }
+                }
+
+                Connections {
+                    target: jarvisBridge ? jarvisBridge : null
+                    function onFormCleared(formId) {
+                        if (formId === "gallery_setup") root.setupPresetId = ""
                     }
                 }
             }

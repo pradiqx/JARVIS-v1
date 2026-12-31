@@ -31,3 +31,7 @@ quarantine/
 # Frontend Node dependencies (static assets pre-built to src/jarvis/web/static)
 frontend/node_modules/
 
+# Rust native acceleration artifacts
+crates/*/target/
+src/jarvis/*.pyd
+

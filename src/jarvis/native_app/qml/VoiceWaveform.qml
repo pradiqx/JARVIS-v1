@@ -16,7 +16,7 @@ Item {
 
     Timer {
         interval: 60
-        running: root.visible && root.activeAudio
+        running: root.visible && root.activeAudio && !Tokens.reducedMotion
         repeat: true
         onTriggered: {
             root.phase = (root.phase + 0.35) % 6.283

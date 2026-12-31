@@ -66,6 +66,24 @@ def _download_first_available(
 ) -> Path:
     from huggingface_hub import hf_hub_download
 
+    # Prefer locally cached files first to avoid unnecessary HF Hub calls on startup.
+    for filename in candidates:
+        try:
+            downloaded = hf_hub_download(
+                repo_id=repo_id,
+                filename=filename,
+                cache_dir=str(cache_dir),
+                local_files_only=True,
+            )
+            return Path(downloaded)
+        except Exception as exc:
+            logger.debug(
+                "onnx_cache_miss",
+                repo_id=repo_id,
+                filename=filename,
+                error=str(exc),
+            )
+
     last_exc: Exception | None = None
     for filename in candidates:
         try:

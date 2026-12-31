@@ -73,6 +73,8 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({ mobile = false }) 
   const [selectedOut, setSelectedOut] = useState("");
   const [ollamaModel, setOllamaModel] = useState(snapshot.ollama_model);
   const [googleSearch, setGoogleSearch] = useState(snapshot.enable_google_search);
+  const [personaRegister, setPersonaRegister] = useState(snapshot.persona_register || "direct");
+  const [geminiSafetyMode, setGeminiSafetyMode] = useState(snapshot.gemini_safety_mode || "off");
 
   const loadAll = useCallback(async () => {
     try {
@@ -475,6 +477,31 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({ mobile = false }) 
           </select>
         </div>
 
+        <div className="grid grid-cols-2 gap-1.5">
+          <select
+            value={personaRegister}
+            onChange={(e) => setPersonaRegister(e.target.value)}
+            className="hud-input py-1 text-xs"
+            aria-label="Persona Register"
+          >
+            <option value="direct">Persona: Direct</option>
+            <option value="respectful_tanglish">Persona: Polite Tanglish</option>
+            <option value="casual_buddy">Persona: Casual Buddy</option>
+            <option value="formal_butler">Persona: Formal Butler</option>
+          </select>
+
+          <select
+            value={geminiSafetyMode}
+            onChange={(e) => setGeminiSafetyMode(e.target.value)}
+            className="hud-input py-1 text-xs"
+            aria-label="Gemini Safety Mode"
+          >
+            <option value="off">Filter: Off (Relaxed)</option>
+            <option value="relaxed">Filter: High Only</option>
+            <option value="default">Filter: Default</option>
+          </select>
+        </div>
+
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
           <label className="inline-flex items-center gap-1.5 font-mono text-[10px] text-[var(--second)]">
             <input
@@ -499,7 +526,12 @@ export const TelemetryView: React.FC<TelemetryViewProps> = ({ mobile = false }) 
               await api("/api/settings", {
                 method: "PATCH",
                 body: {
-                  brain: { voice_name: selectedVoice, enable_google_search: googleSearch },
+                  brain: {
+                    voice_name: selectedVoice,
+                    enable_google_search: googleSearch,
+                    persona_register: personaRegister,
+                    gemini_safety_mode: geminiSafetyMode,
+                  },
                   offline: { ollama_model: ollamaModel },
                   save_defaults: true,
                 },

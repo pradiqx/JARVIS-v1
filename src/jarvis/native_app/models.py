@@ -24,6 +24,9 @@ class TranscriptEntry:
     is_final: bool
     kind: str = "chat"
     meta: str = ""
+    card_type: str = ""
+    card_json: str = ""
+    verification: str = ""
 
 
 class TranscriptListModel(QtCore.QAbstractListModel):
@@ -37,6 +40,9 @@ class TranscriptListModel(QtCore.QAbstractListModel):
     IsFinalRole = QtCore.Qt.ItemDataRole.UserRole + 6
     KindRole = QtCore.Qt.ItemDataRole.UserRole + 7
     MetaRole = QtCore.Qt.ItemDataRole.UserRole + 8
+    CardTypeRole = QtCore.Qt.ItemDataRole.UserRole + 9
+    CardJsonRole = QtCore.Qt.ItemDataRole.UserRole + 10
+    VerificationRole = QtCore.Qt.ItemDataRole.UserRole + 11
 
     countChanged = QtCore.Signal()
 
@@ -69,6 +75,9 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             self.IsFinalRole: b"isFinal",
             self.KindRole: b"kind",
             self.MetaRole: b"meta",
+            self.CardTypeRole: b"cardType",
+            self.CardJsonRole: b"cardJson",
+            self.VerificationRole: b"verification",
         }
 
     def data(
@@ -88,6 +97,9 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             self.IsFinalRole: entry.is_final,
             self.KindRole: entry.kind,
             self.MetaRole: entry.meta,
+            self.CardTypeRole: entry.card_type,
+            self.CardJsonRole: entry.card_json,
+            self.VerificationRole: entry.verification,
         }.get(role)
 
     def add_transcript(
@@ -97,6 +109,7 @@ class TranscriptListModel(QtCore.QAbstractListModel):
         text: str,
         language: str = "adaptive",
         is_final: bool = True,
+        verification: str = "",
     ) -> None:
         """Append or smoothly update an in-flight streaming transcript bubble."""
         now_label = datetime.now().strftime("%H:%M")
@@ -114,6 +127,7 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             if text:
                 entry.text = text
             entry.language = language
+            entry.verification = verification
             entry.timestamp = now_label
             entry.is_final = True
             self._streaming_row_by_speaker.pop(speaker, None)
@@ -121,7 +135,13 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             self.dataChanged.emit(
                 idx,
                 idx,
-                [self.TextRole, self.LanguageRole, self.TimestampRole, self.IsFinalRole],
+                [
+                    self.TextRole,
+                    self.LanguageRole,
+                    self.VerificationRole,
+                    self.TimestampRole,
+                    self.IsFinalRole,
+                ],
             )
             return
 
@@ -133,6 +153,7 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             timestamp=now_label,
             is_final=is_final,
             kind="chat",
+            verification=verification,
         )
         self._next_id += 1
         row = len(self._items)
@@ -152,6 +173,8 @@ class TranscriptListModel(QtCore.QAbstractListModel):
         text: str,
         kind: str = "system",
         meta: str = "",
+        card_type: str = "",
+        card_json: str = "",
     ) -> None:
         """Insert a non-streaming system/tool/alert card line."""
         entry = TranscriptEntry(
@@ -163,6 +186,8 @@ class TranscriptListModel(QtCore.QAbstractListModel):
             is_final=True,
             kind=kind,
             meta=meta,
+            card_type=card_type,
+            card_json=card_json,
         )
         self._next_id += 1
         row = len(self._items)
@@ -171,6 +196,24 @@ class TranscriptListModel(QtCore.QAbstractListModel):
         self.endInsertRows()
         self._trim_overflow()
         self.countChanged.emit()
+
+    def add_rich_card(
+        self,
+        *,
+        tool_name: str,
+        card_type: str,
+        card_json: str,
+        summary_text: str,
+    ) -> None:
+        """Insert an interactive rich tool result card into the conversation feed."""
+        self.add_system_note(
+            speaker="jarvis",
+            text=summary_text,
+            kind="card",
+            meta=tool_name,
+            card_type=card_type,
+            card_json=card_json,
+        )
 
     def clear_all(self) -> None:
         """Remove all conversation history entries from view."""

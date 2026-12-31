@@ -98,6 +98,7 @@ async def test_session_manager_hot_reloads_connectors_and_gates_browser_and_rest
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     settings.memory.enable_embeddings = False
+    settings.web.safety_preset = "balanced"
     bus = EventBus()
     engine = _TrackingEngine()
     vad = SileroVADDetector(cache_dir=settings.cache_path)

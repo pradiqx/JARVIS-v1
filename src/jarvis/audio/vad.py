@@ -44,6 +44,7 @@ class SileroVADDetector:
 
         self._model: Any = None
         self._buffer = bytearray()
+        self._buf_offset = 0
         self._in_speech = False
         self._silence_elapsed_ms = 0.0
         self._last_prob = 0.0
@@ -66,6 +67,7 @@ class SileroVADDetector:
     def reset(self) -> None:
         """Clear residual PCM frame buffers and internal LSTM/speech state."""
         self._buffer.clear()
+        self._buf_offset = 0
         self._in_speech = False
         self._silence_elapsed_ms = 0.0
         self._last_prob = 0.0
@@ -92,10 +94,13 @@ class SileroVADDetector:
         active_threshold = threshold_override if threshold_override is not None else self._threshold
         speech_started = False
         speech_ended = False
+        buf_len = len(self._buffer)
 
-        while len(self._buffer) >= _VAD_FRAME_BYTES:
-            chunk = bytes(self._buffer[:_VAD_FRAME_BYTES])
-            del self._buffer[:_VAD_FRAME_BYTES]
+        while buf_len - self._buf_offset >= _VAD_FRAME_BYTES:
+            start = self._buf_offset
+            end = start + _VAD_FRAME_BYTES
+            self._buf_offset = end
+            chunk = bytes(self._buffer[start:end])
 
             samples = bytes_to_int16(chunk)
             prob = float(self._model.predict(samples, frame_size=_VAD_FRAME_SAMPLES))
@@ -112,6 +117,13 @@ class SileroVADDetector:
                     self._in_speech = False
                     self._silence_elapsed_ms = 0.0
                     speech_ended = True
+
+        if self._buf_offset == buf_len:
+            self._buffer.clear()
+            self._buf_offset = 0
+        elif self._buf_offset >= _VAD_FRAME_BYTES * 4:
+            del self._buffer[: self._buf_offset]
+            self._buf_offset = 0
 
         return VADResult(
             probability=self._last_prob,

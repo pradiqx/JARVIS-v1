@@ -18,6 +18,17 @@ from jarvis.audio import (
     WakeWordDetector,
     generate_tone_pcm16,
 )
+from jarvis.audio.bt_hfp import (
+    HfpDiagnosis,
+    activate_handsfree_service,
+    diagnose_hfp_endpoint,
+)
+from jarvis.audio.devices import reinitialize_portaudio
+from jarvis.audio.earbuds import (
+    ResolvedAudioRoute,
+    resolve_mode_devices,
+    resolve_system_fallback_specs,
+)
 from jarvis.brain._session_helpers import (
     _default_cloud_probe,
     _default_windows_toast,
@@ -32,6 +43,7 @@ from jarvis.brain.prompts import build_system_instruction
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
 from jarvis.connectors import ConnectorLifecycleManager
+from jarvis.connectors.telegram_gateway import TelegramGatewayService
 from jarvis.core.event_bus import EventBus, Subscription
 from jarvis.core.events import (
     AssistantState,
@@ -50,7 +62,12 @@ from jarvis.mcp_client import MCPClientManager
 from jarvis.memory.memory_manager import MemoryManager
 from jarvis.plugins import PluginLifecycleManager
 from jarvis.rag import RagWorkspaceManager
-from jarvis.security import AuditLogger, ConfirmationBroker, SecurityPolicyEngine
+from jarvis.security import (
+    AuditLogger,
+    ConfirmationBroker,
+    SecurityPolicyEngine,
+    apply_safety_preset,
+)
 from jarvis.tools import ToolExecutor, ToolRegistry
 from jarvis.tools.builtin import (
     AlertRecord,
@@ -194,7 +211,27 @@ class SessionManager:
             ),
             is_idle_for_voice_fn=self._is_idle_for_proactive_voice,
         )
+        self._telegram_gateway = TelegramGatewayService(
+            settings=settings,
+            event_bus=event_bus,
+            confirmation_broker=self._confirmation_broker,
+            on_user_text=self.send_text,
+            on_status_query=lambda: {
+                "state": self._state_machine.state.value,
+                "is_offline": self._is_offline_mode,
+                "session_tokens": self._session_tokens,
+            },
+            on_wake_sleep=self._handle_remote_wake_sleep,
+        )
         self._register_default_tools()
+        if settings.web.safety_preset in {"strict", "balanced", "autonomous"}:
+            apply_safety_preset(
+                self._policy_engine,
+                self._tool_registry,
+                settings,
+                settings.web.safety_preset,
+                broker=self._confirmation_broker,
+            )
         self._plugin_manager = plugin_manager or PluginLifecycleManager(
             settings=settings,
             registry=self._tool_registry,
@@ -249,6 +286,14 @@ class SessionManager:
         self._productivity_task: asyncio.Task[None] | None = None
         self._vision_task: asyncio.Task[None] | None = None
         self._sleep_task: asyncio.Task[None] | None = None
+        self._hfp_watch_task: asyncio.Task[None] | None = None
+        self._ptt_timeout_task: asyncio.Task[None] | None = None
+        self._ptt_turn_active: bool = False
+        self._waiting_for_hfp_mic: bool = False
+        self._last_hfp_diagnosis: HfpDiagnosis | None = None
+        self._audio_reinit_lock = asyncio.Lock()
+        self._last_turn_tokens: int = 0
+        self._session_tokens: int = 0
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._subscriptions: list[Subscription] = []
 
@@ -369,6 +414,17 @@ class SessionManager:
         return self._workflow_engine
 
     @property
+    def telegram_gateway(self) -> TelegramGatewayService:
+        """Expose encrypted always-on Telegram Bot gateway service."""
+        return self._telegram_gateway
+
+    async def _handle_remote_wake_sleep(self, wake: bool) -> None:
+        if wake:
+            await self.wake_up(reason="telegram", chime=False)
+        else:
+            await self.go_to_warm_standby(reason="telegram")
+
+    @property
     def rag_manager(self) -> RagWorkspaceManager:
         """Expose PathGuard-enforced Local RAG Document Workspace."""
         return self._rag_manager
@@ -414,6 +470,16 @@ class SessionManager:
         return self._offline_pinned
 
     @property
+    def last_turn_tokens(self) -> int:
+        """Token count reported for the most recent turn (when provided)."""
+        return self._last_turn_tokens
+
+    @property
+    def session_tokens(self) -> int:
+        """Cumulative token count across turns in the current runtime."""
+        return self._session_tokens
+
+    @property
     def muted(self) -> bool:
         """Return True when mic processing is muted."""
         return self._muted
@@ -450,6 +516,8 @@ class SessionManager:
             memory_context=memory_context or None,
             include_sleep_tool=True,
             offline_compact=use_compact,
+            custom_instructions=self._settings.brain.custom_instructions or None,
+            grounding_mode=self._settings.brain.grounding_mode,
         )
 
     def current_tools(self) -> list[Any]:
@@ -477,8 +545,14 @@ class SessionManager:
         await self.refresh_tools()
         return applied
 
+    async def set_tool_risk_tiers_bulk(self, tool_names: list[str], tier: str | None) -> int:
+        """Apply or clear a risk tier override across multiple tools with one reload."""
+        changed = self._policy_engine.set_tool_tier_overrides_bulk(tool_names, tier)
+        await self.refresh_tools()
+        return changed
+
     async def reset_tool_risk_tiers(self) -> None:
-        """Clear all custom per-tool PC control overrides and hot-reload tool schemas."""
+        """Clear all custom per-tool overrides back to active preset/default baselines."""
         self._policy_engine.clear_tool_tier_overrides()
         await self.refresh_tools()
 
@@ -544,6 +618,13 @@ class SessionManager:
             )
             await self.reconnect_with_updated_config()
 
+    def _apply_smart_echo_guard(self, active_mode: str) -> None:
+        if not bool(getattr(self._settings.audio, "smart_echo_guard", True)):
+            return
+        apply_fn = getattr(self._echo_guard, "apply_smart_mode", None)
+        if callable(apply_fn):
+            apply_fn(is_earbuds=(active_mode == "earbuds"))
+
     def _play_chime(self, freq1: float, freq2: float, holdoff: float = 0.65) -> None:
         self._echo_guard.notify_output_audio(duration_holdoff=holdoff)
         chime = generate_tone_pcm16(
@@ -580,6 +661,33 @@ class SessionManager:
         if self._offline_engine is not self._cloud_engine:
             self._bind_engine_callbacks(self._offline_engine)
 
+        if hasattr(self._capture, "set_recovery_failed_callback"):
+            self._capture.set_recovery_failed_callback(self._handle_audio_recovery_failed)
+        if hasattr(self._playback, "set_recovery_failed_callback"):
+            self._playback.set_recovery_failed_callback(self._handle_audio_recovery_failed)
+
+        active_route_mode = "system"
+        if self._settings.audio.earbuds.mode == "earbuds":
+            try:
+                route = await asyncio.to_thread(resolve_mode_devices, self._settings)
+                active_route_mode = route.mode
+                if hasattr(self._playback, "_active_spec"):
+                    self._playback._active_spec = route.output_spec
+                if hasattr(self._capture, "_active_spec"):
+                    self._capture._active_spec = route.input_spec
+                if route.disconnected_fallback or route.hybrid_mic_fallback:
+                    await self._bus.publish(
+                        SystemAlertEvent(
+                            level="warning",
+                            message=route.message,
+                            source="audio.earbuds",
+                        )
+                    )
+                self._waiting_for_hfp_mic = bool(route.waiting_for_hfp_mic)
+            except Exception as exc:
+                logger.warning("earbuds_startup_route_failed", error=str(exc))
+        self._apply_smart_echo_guard(active_route_mode)
+
         await self._playback.start()
         if not self._text_only:
             await self._capture.start()
@@ -598,6 +706,8 @@ class SessionManager:
             await self._connector_manager.startup_load()
 
         await self._workflow_engine.start()
+        await self._rag_manager.start_watcher()
+        await self._telegram_gateway.start()
         if self._web_server is not None:
             await self._web_server.start()
 
@@ -615,6 +725,7 @@ class SessionManager:
 
         if not self._text_only:
             self._audio_task = asyncio.create_task(self._audio_loop())
+            self._hfp_watch_task = asyncio.create_task(self._earbuds_hfp_watcher_loop())
         self._watchdog_task = asyncio.create_task(self._idle_watchdog_loop())
         self._productivity_task = asyncio.create_task(self._productivity_loop())
         self._vision_task = asyncio.create_task(self._vision_loop())
@@ -624,6 +735,8 @@ class SessionManager:
         self._running = False
         self._confirmation_broker.cancel_all()
         for task in (
+            self._ptt_timeout_task,
+            self._hfp_watch_task,
             self._sleep_task,
             self._vision_task,
             self._productivity_task,
@@ -634,6 +747,8 @@ class SessionManager:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+        self._ptt_timeout_task = None
+        self._hfp_watch_task = None
         self._sleep_task = None
         self._vision_task = None
         self._productivity_task = None
@@ -647,6 +762,8 @@ class SessionManager:
         await self._cloud_engine.disconnect()
         if self._offline_engine is not self._cloud_engine:
             await self._offline_engine.disconnect()
+        await self._telegram_gateway.stop()
+        await self._rag_manager.stop_watcher()
         await self._workflow_engine.stop()
         if self._web_server is not None:
             await self._web_server.stop()
@@ -691,6 +808,9 @@ class SessionManager:
         self._last_activity_ts = time.monotonic()
         self._turn_finished_event.set()
         self._echo_guard.end_speaker_turn()
+        if metrics.total_tokens is not None:
+            self._last_turn_tokens = int(metrics.total_tokens)
+            self._session_tokens += int(metrics.total_tokens)
         if self._web_server is not None and metrics.ttfa_ms is not None:
             self._web_server.record_ttfa_ms(round(metrics.ttfa_ms))
         if self._external_metrics_cb is not None:
@@ -750,6 +870,9 @@ class SessionManager:
         await self._memory_manager.record_turn(
             speaker="user", text=event.text, language=event.language
         )
+
+        if self._workflow_engine.match_voice_phrase(event.text) is not None:
+            self._spawn_bg_task(self._workflow_engine.trigger_by_voice(event.text))
 
         if self._settings.rag.auto_inject_context and self._engine.is_connected:
             try:
@@ -1133,15 +1256,324 @@ class SessionManager:
         *,
         input_device: Any = _UNSET,
         output_device: Any = _UNSET,
+        persist_to_config: bool = True,
     ) -> tuple[AudioDeviceInfo | None, AudioDeviceInfo | None]:
         """Hot-swap capture microphone and/or speaker output devices live."""
         in_dev: AudioDeviceInfo | None = None
         out_dev: AudioDeviceInfo | None = None
         if input_device is not _UNSET:
-            in_dev = await self._capture.switch_device(input_device)
+            try:
+                in_dev = await self._capture.switch_device(
+                    input_device, persist_to_config=persist_to_config
+                )
+            except TypeError:
+                in_dev = await self._capture.switch_device(input_device)
         if output_device is not _UNSET:
-            out_dev = await self._playback.switch_device(output_device)
+            try:
+                out_dev = await self._playback.switch_device(
+                    output_device, persist_to_config=persist_to_config
+                )
+            except TypeError:
+                out_dev = await self._playback.switch_device(output_device)
         return in_dev, out_dev
+
+    async def rescan_and_refresh_audio(
+        self, *, ptt_active: bool | None = None
+    ) -> ResolvedAudioRoute:
+        """Safely pause streams, re-initialize PortAudio, and apply the active route live."""
+        async with self._audio_reinit_lock:
+            active_ptt = self._ptt_turn_active if ptt_active is None else bool(ptt_active)
+            cap_was_running = bool(
+                not self._text_only and getattr(self._capture, "is_running", False)
+            )
+            pb_was_running = bool(getattr(self._playback, "is_running", False))
+            if cap_was_running:
+                await self._capture.stop()
+            if pb_was_running:
+                await self._playback.stop()
+            await asyncio.to_thread(reinitialize_portaudio)
+            route = await asyncio.to_thread(
+                resolve_mode_devices, self._settings, ptt_active=active_ptt
+            )
+            if hasattr(self._playback, "_active_spec"):
+                self._playback._active_spec = route.output_spec
+            if hasattr(self._capture, "_active_spec"):
+                self._capture._active_spec = route.input_spec
+            if pb_was_running:
+                await self._playback.start()
+            if cap_was_running:
+                await self._capture.start()
+            self._waiting_for_hfp_mic = bool(route.waiting_for_hfp_mic)
+            self._preroll.clear()
+            self._vad.reset()
+            self._apply_smart_echo_guard(route.mode)
+            return route
+
+    async def connect_earbuds_mic(
+        self, *, poll_timeout_s: float = 6.0
+    ) -> tuple[bool, HfpDiagnosis, ResolvedAudioRoute]:
+        """Attempt Windows HFP activation + PortAudio hot-rescan to bring earbuds mic live."""
+        target = (
+            self._settings.audio.earbuds.target_device_name or "OnePlus Nord Buds 4 Pro"
+        ).strip()
+        ok, diag = await asyncio.to_thread(
+            activate_handsfree_service, target, poll_timeout_s=poll_timeout_s
+        )
+        self._last_hfp_diagnosis = diag
+        route = await self.rescan_and_refresh_audio()
+        mic_ready = bool(ok and not route.waiting_for_hfp_mic)
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="info" if mic_ready else "warning",
+                message=route.message if mic_ready else f"{diag.summary} {diag.hint}".strip(),
+                source="audio.earbuds",
+            )
+        )
+        return mic_ready, diag, route
+
+    async def set_earbuds_mic_mode(self, mic_mode: str) -> ResolvedAudioRoute:
+        """Switch live between 'always_on' HFP mic and 'push_to_talk' (A2DP stereo idle)."""
+        clean = "push_to_talk" if str(mic_mode).strip().lower() == "push_to_talk" else "always_on"
+        eb = self._settings.audio.earbuds
+        eb.mic_mode = clean  # type: ignore[assignment]
+        if clean == "always_on":
+            self._ptt_turn_active = False
+            if self._ptt_timeout_task is not None:
+                self._ptt_timeout_task.cancel()
+                self._ptt_timeout_task = None
+        route = await asyncio.to_thread(
+            resolve_mode_devices, self._settings, ptt_active=self._ptt_turn_active
+        )
+        if eb.mode == "earbuds":
+            await self.switch_audio_devices(
+                input_device=route.input_spec,
+                output_device=route.output_spec,
+                persist_to_config=False,
+            )
+        self._waiting_for_hfp_mic = bool(route.waiting_for_hfp_mic)
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="warning" if route.waiting_for_hfp_mic else "info",
+                message=route.message,
+                source="audio.earbuds",
+            )
+        )
+        return route
+
+    async def trigger_earbuds_ptt(self) -> ResolvedAudioRoute:
+        """Tap-to-talk: open earbuds HFP mic for one turn and auto-restore A2DP stereo after."""
+        eb = self._settings.audio.earbuds
+        if eb.mode == "earbuds":
+            self._ptt_turn_active = True
+            route = await asyncio.to_thread(
+                resolve_mode_devices, self._settings, ptt_active=True
+            )
+            if route.waiting_for_hfp_mic and eb.auto_connect_hfp:
+                target = (eb.target_device_name or "OnePlus Nord Buds 4 Pro").strip()
+                ok, diag = await asyncio.to_thread(
+                    activate_handsfree_service, target, poll_timeout_s=3.0
+                )
+                self._last_hfp_diagnosis = diag
+                if ok:
+                    route = await self.rescan_and_refresh_audio(ptt_active=True)
+                else:
+                    await self.switch_audio_devices(
+                        input_device=route.input_spec,
+                        output_device=route.output_spec,
+                        persist_to_config=False,
+                    )
+            else:
+                await self.switch_audio_devices(
+                    input_device=route.input_spec,
+                    output_device=route.output_spec,
+                    persist_to_config=False,
+                )
+            self._waiting_for_hfp_mic = bool(route.waiting_for_hfp_mic)
+            if self._ptt_timeout_task is not None:
+                self._ptt_timeout_task.cancel()
+            self._ptt_timeout_task = self._spawn_bg_task(self._ptt_auto_timeout(25.0))
+        else:
+            route = await asyncio.to_thread(resolve_mode_devices, self._settings)
+
+        if self._state_machine.state in {AssistantState.SLEEPING, AssistantState.WARM_STANDBY}:
+            await self.wake_up(reason="earbuds_ptt", chime=True)
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="warning" if route.waiting_for_hfp_mic else "info",
+                message=(
+                    f"Listening via {route.input_label}."
+                    if not route.waiting_for_hfp_mic
+                    else route.message
+                ),
+                source="audio.earbuds",
+            )
+        )
+        return route
+
+    async def _ptt_auto_timeout(self, timeout_s: float) -> None:
+        try:
+            await asyncio.sleep(timeout_s)
+            if self._ptt_turn_active:
+                await self._finish_earbuds_ptt(reason="timeout")
+        except asyncio.CancelledError:
+            return
+
+    async def _finish_earbuds_ptt(self, reason: str = "speech_end") -> None:
+        if not self._ptt_turn_active:
+            return
+        if self._settings.audio.earbuds.mic_mode != "push_to_talk":
+            self._ptt_turn_active = False
+            return
+        if (
+            self._ptt_timeout_task is not None
+            and asyncio.current_task() is not self._ptt_timeout_task
+        ):
+            self._ptt_timeout_task.cancel()
+            self._ptt_timeout_task = None
+        if reason == "speech_end":
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._turn_finished_event.wait(), timeout=12.0)
+        self._ptt_turn_active = False
+        if self._settings.audio.earbuds.mode != "earbuds":
+            return
+        try:
+            route = await asyncio.to_thread(
+                resolve_mode_devices, self._settings, ptt_active=False
+            )
+            await self.switch_audio_devices(
+                input_device=route.input_spec,
+                output_device=route.output_spec,
+                persist_to_config=False,
+            )
+            logger.info("earbuds_ptt_restored_a2dp", reason=reason, output=route.output_label)
+        except Exception as exc:
+            logger.warning("earbuds_ptt_restore_failed", error=str(exc))
+
+    async def _earbuds_hfp_watcher_loop(self) -> None:
+        """Poll Windows MMDevice registry every 5s while waiting for earbuds mic to appear."""
+        while self._running:
+            await asyncio.sleep(5.0)
+            if not self._running:
+                break
+            eb = self._settings.audio.earbuds
+            if eb.mode != "earbuds" or not eb.auto_watch_hfp or not self._waiting_for_hfp_mic:
+                continue
+            target = (eb.target_device_name or "OnePlus Nord Buds 4 Pro").strip()
+            try:
+                diag = await asyncio.to_thread(diagnose_hfp_endpoint, target)
+                self._last_hfp_diagnosis = diag
+                if diag.mic_active:
+                    route = await self.rescan_and_refresh_audio()
+                    if not route.waiting_for_hfp_mic:
+                        await self._bus.publish(
+                            SystemAlertEvent(
+                                level="info",
+                                message=(
+                                    f"Earbuds microphone connected — switched live to "
+                                    f"{route.input_label}."
+                                ),
+                                source="audio.earbuds",
+                            )
+                        )
+            except Exception as exc:
+                logger.debug("earbuds_hfp_watch_error", error=str(exc))
+
+    async def set_audio_mode(
+        self,
+        mode: str,
+        *,
+        target_device_name: str | None = None,
+        input_device: Any = _UNSET,
+        output_device: Any = _UNSET,
+    ) -> ResolvedAudioRoute:
+        """Switch live between System Audio and Bluetooth Earbuds without restarting."""
+        clean_mode = "earbuds" if str(mode).strip().lower() == "earbuds" else "system"
+        eb = self._settings.audio.earbuds
+        prev_mode = eb.mode
+        prev_target = eb.target_device_name
+        prev_in = eb.input_device
+        prev_out = eb.output_device
+        eb.mode = clean_mode  # type: ignore[assignment]
+        if target_device_name is not None and target_device_name.strip():
+            eb.target_device_name = target_device_name.strip()
+        if input_device is not _UNSET:
+            eb.input_device = input_device
+        if output_device is not _UNSET:
+            eb.output_device = output_device
+
+        try:
+            route = await asyncio.to_thread(
+                resolve_mode_devices, self._settings, ptt_active=self._ptt_turn_active
+            )
+            if (
+                clean_mode == "earbuds"
+                and eb.auto_connect_hfp
+                and eb.mic_mode == "always_on"
+                and route.waiting_for_hfp_mic
+                and not self._text_only
+            ):
+                target = (eb.target_device_name or "OnePlus Nord Buds 4 Pro").strip()
+                ok, diag = await asyncio.to_thread(
+                    activate_handsfree_service, target, poll_timeout_s=3.5
+                )
+                self._last_hfp_diagnosis = diag
+                if ok:
+                    route = await self.rescan_and_refresh_audio(ptt_active=self._ptt_turn_active)
+                else:
+                    await self.switch_audio_devices(
+                        input_device=route.input_spec,
+                        output_device=route.output_spec,
+                        persist_to_config=False,
+                    )
+            else:
+                await self.switch_audio_devices(
+                    input_device=route.input_spec,
+                    output_device=route.output_spec,
+                    persist_to_config=False,
+                )
+            self._waiting_for_hfp_mic = bool(route.waiting_for_hfp_mic)
+            self._preroll.clear()
+            self._vad.reset()
+            self._apply_smart_echo_guard(route.mode)
+        except Exception:
+            eb.mode = prev_mode
+            eb.target_device_name = prev_target
+            eb.input_device = prev_in
+            eb.output_device = prev_out
+            raise
+        level = "warning" if (route.disconnected_fallback or route.hybrid_mic_fallback) else "info"
+        await self._bus.publish(
+            SystemAlertEvent(level=level, message=route.message, source="audio.earbuds")
+        )
+        return route
+
+    async def _handle_audio_recovery_failed(self, kind: str, exc: BaseException) -> None:
+        """Auto-fall back live to System Audio when Bluetooth earbuds drop mid-session."""
+        eb = self._settings.audio.earbuds
+        if eb.mode != "earbuds" or not eb.auto_fallback_to_system:
+            return
+        logger.warning("earbuds_disconnect_auto_fallback", kind=kind, error=str(exc))
+        sys_in, sys_out, _, _ = await asyncio.to_thread(
+            resolve_system_fallback_specs, self._settings
+        )
+        await self.switch_audio_devices(
+            input_device=sys_in,
+            output_device=sys_out,
+            persist_to_config=False,
+        )
+        self._preroll.clear()
+        self._vad.reset()
+        self._apply_smart_echo_guard("system")
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="warning",
+                message=(
+                    f"Bluetooth earbuds '{eb.target_device_name}' disconnected ({kind}). "
+                    "Switched live back to System Audio; your earbuds preference is saved."
+                ),
+                source="audio.earbuds",
+            )
+        )
 
     async def _audio_loop(self) -> None:
         async for frame in self._capture.frames():
@@ -1201,6 +1633,11 @@ class SessionManager:
                     await self._bus.publish(SpeechEndEvent(source="brain.session_manager"))
                     if state == AssistantState.OFFLINE_MODE and self._engine.is_connected:
                         await self._engine.send_audio_end()
+                    if (
+                        self._ptt_turn_active
+                        and self._settings.audio.earbuds.mic_mode == "push_to_talk"
+                    ):
+                        self._spawn_bg_task(self._finish_earbuds_ptt(reason="speech_end"))
 
     async def _idle_watchdog_loop(self) -> None:
         idle_limit = float(self._settings.lifecycle.warm_standby_idle_seconds)

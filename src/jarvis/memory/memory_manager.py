@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
 from jarvis.core.event_bus import EventBus
-from jarvis.core.events import MemoryUpdatedEvent
+from jarvis.core.events import MemoryConflictEvent, MemoryUpdatedEvent
 from jarvis.memory.consolidation import ConsolidationPayload, MemoryConsolidator
 from jarvis.memory.db import MemoryDatabase, utc_now_iso
 from jarvis.memory.embeddings import OnnxMultilingualEmbedder, TextEmbedder
@@ -121,7 +122,75 @@ class MemoryManager:
             language=turn.language,
             created_at_utc=turn.timestamp_utc,
         )
+        rollover_min = max(6, min(12, self._settings.memory.working_memory_max_turns // 2))
+        batch = self._working.consume_rollover_batch(min_turns=rollover_min)
+        if batch:
+            await self._consolidate_rollover_batch(batch)
         return True
+
+    async def _check_and_emit_conflict(
+        self, *, key: str, category: str, new_value: str, confidence: float
+    ) -> None:
+        if self._bus is None or confidence < 0.6:
+            return
+        existing = await asyncio.to_thread(self._profile.get_fact, key)
+        if existing is None or existing.confidence < 0.75:
+            return
+        if existing.value.strip().lower() == new_value.strip().lower():
+            return
+        await self._bus.publish(
+            MemoryConflictEvent(
+                key=existing.key,
+                category=category,
+                old_value=existing.value,
+                new_value=new_value,
+                old_confidence=existing.confidence,
+                new_confidence=confidence,
+                source="memory.manager",
+            )
+        )
+
+    async def _consolidate_rollover_batch(self, turns: list[Any]) -> None:
+        """Micro-consolidate turns evicted from WorkingMemory without clearing active session."""
+        if self.incognito or len(turns) < 2:
+            return
+        async with self._consolidate_lock:
+            transcript = self._working.format_turns(turns)
+            payload, backend = await self._run_consolidator(transcript, prefer_offline=False)
+            if payload is None:
+                return
+            saved = 0
+            for fact in payload.facts:
+                if fact.confidence < 0.6:
+                    continue
+                await self._check_and_emit_conflict(
+                    key=fact.key,
+                    category=fact.category,
+                    new_value=fact.value,
+                    confidence=fact.confidence,
+                )
+                await asyncio.to_thread(
+                    self._profile.upsert_fact,
+                    key=fact.key,
+                    value=fact.value,
+                    category=fact.category,
+                    confidence=fact.confidence,
+                    source=f"rollover:{backend}",
+                )
+                saved += 1
+            if payload.episode_summary.strip():
+                await asyncio.to_thread(
+                    self._semantic.add_episode,
+                    session_id=self._working.session_id,
+                    summary=payload.episode_summary,
+                    topics=payload.topics,
+                    turn_count=len(turns),
+                    started_at_utc=turns[0].timestamp_utc,
+                    ended_at_utc=turns[-1].timestamp_utc,
+                )
+                saved += 1
+            if saved:
+                await self._emit_updated("consolidate", saved)
 
     async def remember_fact(
         self,
@@ -135,6 +204,9 @@ class MemoryManager:
         """Save or update a durable user fact (refuses cleanly in Incognito mode)."""
         if self.incognito:
             return None
+        await self._check_and_emit_conflict(
+            key=key, category=category, new_value=value, confidence=confidence
+        )
         fact = await asyncio.to_thread(
             self._profile.upsert_fact,
             key=key,
@@ -228,12 +300,35 @@ class MemoryManager:
             await self._emit_updated("delete", len(deleted_items))
         return {"deleted_count": len(deleted_items), "deleted_items": deleted_items}
 
+    @staticmethod
+    def _fact_salience_score(fact: ProfileFact, now_epoch: float) -> float:
+        cat_bonus = 0.15 if fact.category in {"preference", "identity", "routine"} else 0.0
+        age_days = 0.0
+        try:
+            dt = datetime.fromisoformat(fact.updated_at_utc.replace("Z", "+00:00"))
+            age_days = max(0.0, (now_epoch - dt.timestamp()) / 86400.0)
+        except Exception:
+            age_days = 7.0
+        recency = 1.0 / (1.0 + age_days / 30.0)
+        return float(fact.confidence) * recency + cat_bonus
+
     def build_session_context(self) -> str:
-        """Build compact pre-session memory context from profile and recent episodes."""
+        """Build salience- and recency-ranked pre-session memory context."""
         sections: list[str] = []
-        profile_txt = self._profile.format_summary(limit=self._settings.memory.max_context_facts)
-        if profile_txt:
-            sections.append(f"Known user facts & preferences:\n{profile_txt}")
+        max_facts = int(self._settings.memory.max_context_facts)
+        if max_facts > 0:
+            pool = self._profile.list_facts(limit=max(max_facts * 3, 50))
+            if pool:
+                now_ts = datetime.now(UTC).timestamp()
+                ranked = sorted(
+                    pool,
+                    key=lambda f: (self._fact_salience_score(f, now_ts), f.id),
+                    reverse=True,
+                )[:max_facts]
+                profile_txt = "\n".join(
+                    f"- [{f.category}] {f.key}: {f.value}" for f in ranked
+                )
+                sections.append(f"Known user facts & preferences:\n{profile_txt}")
         episodes_txt = self._semantic.format_episodes_summary(
             limit=self._settings.memory.max_context_episodes
         )
@@ -354,6 +449,17 @@ class MemoryManager:
             await self._emit_updated("update", total)
         return {"facts_imported": facts_imported, "episodes_imported": episodes_imported}
 
+    async def _run_consolidator(
+        self, transcript: str, *, prefer_offline: bool
+    ) -> tuple[ConsolidationPayload | None, str]:
+        extract_fn = self._consolidator.extract
+        params = inspect.signature(extract_fn).parameters
+        if "prefer_offline" in params or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+        ):
+            return await extract_fn(transcript, prefer_offline=prefer_offline)
+        return await extract_fn(transcript)
+
     async def consolidate_session(
         self,
         *,
@@ -372,14 +478,9 @@ class MemoryManager:
             transcript = self._working.format_transcript()
             self._working.reset_session()
 
-            extract_fn = self._consolidator.extract
-            params = inspect.signature(extract_fn).parameters
-            if "prefer_offline" in params or any(
-                p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
-            ):
-                payload, backend = await extract_fn(transcript, prefer_offline=prefer_offline)
-            else:
-                payload, backend = await extract_fn(transcript)
+            payload, backend = await self._run_consolidator(
+                transcript, prefer_offline=prefer_offline
+            )
             if payload is None:
                 return None
 
@@ -387,6 +488,12 @@ class MemoryManager:
             for fact in payload.facts:
                 if fact.confidence < 0.6:
                     continue
+                await self._check_and_emit_conflict(
+                    key=fact.key,
+                    category=fact.category,
+                    new_value=fact.value,
+                    confidence=fact.confidence,
+                )
                 await asyncio.to_thread(
                     self._profile.upsert_fact,
                     key=fact.key,

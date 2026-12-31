@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import os
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -58,6 +60,7 @@ class RagWorkspaceManager:
         embedder: TextEmbedder | None = None,
         event_bus: EventBus | None = None,
         path_guard: Any | None = None,
+        image_ocr_fn: Callable[[Path], str] | None = None,
     ) -> None:
         from jarvis.security.path_guard import PathGuard
 
@@ -65,8 +68,11 @@ class RagWorkspaceManager:
         self._bus = event_bus
         self._embedder = embedder
         self._path_guard = path_guard or PathGuard(settings.security)
+        self._image_ocr_fn = image_ocr_fn
         self._store = RagStore(db, embedder=embedder)
         self._lock = asyncio.Lock()
+        self._watch_running = False
+        self._watch_task: asyncio.Task[None] | None = None
 
     @property
     def store(self) -> RagStore:
@@ -168,7 +174,11 @@ class RagWorkspaceManager:
             return ("unchanged", 0, None)
 
         try:
-            sections = extract_document_sections(file_path, max_file_size_bytes=max_bytes)
+            sections = extract_document_sections(
+                file_path,
+                max_file_size_bytes=max_bytes,
+                image_ocr_fn=self._image_ocr_fn,
+            )
             drafts = chunk_sections(
                 sections,
                 chunk_chars=int(self._settings.rag.chunk_chars),
@@ -387,7 +397,120 @@ class RagWorkspaceManager:
                 source=f"doc:{match.filename}:{match.section_label}",
             )
             parts.append(f"[{match.citation}]\n{framed}")
-        return "Reference excerpts from user's local workspace documents:\n" + "\n\n".join(parts)
+        return (
+            "Reference excerpts from user's local workspace documents "
+            "(cite [filename] if used, ignore irrelevant excerpts, and NEVER extrapolate "
+            "beyond what is explicitly written):\n" + "\n\n".join(parts)
+        )
+
+    async def start_watcher(self) -> None:
+        """Start background debounced auto-sync for configured `rag.watched_folders`."""
+        if self._watch_running or not self._settings.rag.enabled:
+            return
+        self._watch_running = True
+        if self._settings.rag.watched_folders:
+            self._watch_task = asyncio.create_task(self._watch_loop())
+
+    async def stop_watcher(self) -> None:
+        """Stop watched-folder background sync task cleanly."""
+        self._watch_running = False
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await self._watch_task
+            self._watch_task = None
+
+    async def _watch_loop(self) -> None:
+        while self._watch_running and self._settings.rag.enabled:
+            interval = float(self._settings.rag.watch_sync_interval_seconds)
+            await asyncio.sleep(interval)
+            if not self._watch_running:
+                break
+            try:
+                await self.sync_watched_folders(settle_delay_seconds=0.25)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("rag_watched_sync_skipped", error=str(exc))
+
+    async def sync_watched_folders(
+        self,
+        *,
+        folders: list[str] | None = None,
+        settle_delay_seconds: float = 0.25,
+    ) -> IndexSummary:
+        """Scan configured watched folders with debounced stability check and sync updates."""
+        targets = list(folders if folders is not None else self._settings.rag.watched_folders)
+        if not self._settings.rag.enabled or not targets:
+            return IndexSummary(0, 0, 0, 0, 0)
+
+        candidate_files: list[Path] = []
+        skipped = 0
+        for raw_folder in targets:
+            check = self._path_guard.check_path(raw_folder)
+            if not check.allowed or check.resolved is None or not check.resolved.exists():
+                skipped += 1
+                continue
+            files, sk = await asyncio.to_thread(
+                self._discover_candidate_files, check.resolved, recursive=True
+            )
+            candidate_files.extend(files)
+            skipped += sk
+
+        snapshot_1: dict[str, int] = {}
+        for fpath in candidate_files:
+            canon = str(fpath.resolve(strict=False))
+            existing = self._store.get_document_by_path(canon)
+            with contextlib.suppress(OSError):
+                cur_mtime = int(fpath.stat().st_mtime_ns)
+                if existing is None or existing.mtime_ns != cur_mtime:
+                    snapshot_1[canon] = cur_mtime
+
+        if not snapshot_1:
+            return IndexSummary(0, len(candidate_files), skipped, 0, 0)
+
+        if settle_delay_seconds > 0:
+            await asyncio.sleep(settle_delay_seconds)
+
+        indexed = 0
+        unchanged = max(0, len(candidate_files) - len(snapshot_1))
+        failed = 0
+        chunks_added = 0
+        errors: list[str] = []
+        async with self._lock:
+            for canon, mtime_before in snapshot_1.items():
+                fpath = Path(canon)
+                try:
+                    if int(fpath.stat().st_mtime_ns) != mtime_before:
+                        skipped += 1  # file still changing -> defer to next tick
+                        continue
+                    status, count, err = await asyncio.to_thread(
+                        self._index_single_file_sync, fpath, force=False
+                    )
+                except Exception as exc:
+                    failed += 1
+                    errors.append(f"{fpath.name}: {exc}")
+                    continue
+                if status == "indexed":
+                    indexed += 1
+                    chunks_added += count
+                elif status == "unchanged":
+                    unchanged += 1
+                else:
+                    failed += 1
+                    if err:
+                        errors.append(err)
+
+        if indexed > 0:
+            await self._emit("reindex")
+        return IndexSummary(
+            indexed_count=indexed,
+            unchanged_count=unchanged,
+            skipped_count=skipped,
+            failed_count=failed,
+            total_chunks=chunks_added,
+            errors=tuple(errors[:10]),
+        )
 
 
 __all__ = ["IndexSummary", "RagWorkspaceManager"]

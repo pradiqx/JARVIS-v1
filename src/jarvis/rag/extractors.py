@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+import ast
 import csv
 import io
 import re
 import zipfile
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from defusedxml import ElementTree as ET
 
 from jarvis.config.logging_setup import get_logger
+from jarvis.core.native_accel import rs_module
 
 logger = get_logger("jarvis.rag.extractors")
 
@@ -45,7 +47,17 @@ TEXT_EXTENSIONS: frozenset[str] = frozenset(
     }
 )
 
-SUPPORTED_DOC_EXTENSIONS: frozenset[str] = TEXT_EXTENSIONS | {".pdf", ".docx", ".xlsx"}
+SUPPORTED_DOC_EXTENSIONS: frozenset[str] = (
+    TEXT_EXTENSIONS | {".pdf", ".docx", ".xlsx", ".pptx", ".png", ".jpg", ".jpeg", ".bmp"}
+)
+IMAGE_EXTENSIONS: frozenset[str] = frozenset({".png", ".jpg", ".jpeg", ".bmp"})
+CODE_EXTENSIONS: frozenset[str] = frozenset(
+    {".py", ".ts", ".tsx", ".js", ".jsx", ".qml", ".ps1", ".rs", ".go"}
+)
+_CODE_SYMBOL_RE = re.compile(
+    r"^(?:export\s+)?(?:async\s+)?(?:function|class|fn|func|component)\s+([A-Za-z_][A-Za-z0-9_]*)"
+)
+_PPTX_SLIDE_RE = re.compile(r"^ppt/slides/slide(\d+)\.xml$")
 
 _DEFAULT_MAX_BYTES = 25 * 1024 * 1024
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+?)\s*$")
@@ -352,10 +364,116 @@ def _extract_xlsx(path: Path, *, max_uncompressed_bytes: int) -> list[ExtractedS
         raise ExtractionError(f"Invalid XLSX file '{path.name}': {exc}") from exc
 
 
+def _extract_code_sections(path: Path) -> list[ExtractedSection]:
+    raw = _read_decoded_text(path)
+    lines = raw.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    ext = path.suffix.lower()
+
+    if ext == ".py":
+        try:
+            tree = ast.parse(raw)
+            ranges: list[tuple[str, int, int]] = []
+            for node in tree.body:
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    ranges.append((f"def {node.name}", node.lineno, node.end_lineno or node.lineno))
+                elif isinstance(node, ast.ClassDef):
+                    ranges.append(
+                        (f"class {node.name}", node.lineno, node.end_lineno or node.lineno)
+                    )
+            if ranges:
+                sections: list[ExtractedSection] = []
+                first_start = ranges[0][1]
+                if first_start > 1:
+                    preamble = _clean_text("\n".join(lines[: first_start - 1]))
+                    if preamble:
+                        sections.append(
+                            ExtractedSection(section_label="Module header", text=preamble)
+                        )
+                for label, s_line, e_line in ranges:
+                    block = _clean_text("\n".join(lines[s_line - 1 : e_line]))
+                    if block:
+                        sections.append(ExtractedSection(section_label=label, text=block))
+                if sections:
+                    return sections
+        except SyntaxError:
+            pass
+
+    sections = []
+    cur_label = f"Code ({path.name})"
+    buf: list[str] = []
+    for line in lines:
+        m = _CODE_SYMBOL_RE.match(line.lstrip())
+        if m:
+            if buf:
+                body = _clean_text("\n".join(buf))
+                if body:
+                    sections.append(ExtractedSection(section_label=cur_label, text=body))
+            cur_label = f"symbol {m.group(1)}"[:80]
+            buf = [line]
+        else:
+            buf.append(line)
+    tail = _clean_text("\n".join(buf))
+    if tail:
+        sections.append(ExtractedSection(section_label=cur_label, text=tail))
+    return sections
+
+
+def _extract_pptx(path: Path, *, max_uncompressed_bytes: int) -> list[ExtractedSection]:
+    try:
+        with zipfile.ZipFile(path, "r") as zf:
+            _validate_zip_limits(zf, max_uncompressed_bytes)
+            slide_entries: list[tuple[int, str]] = []
+            for name in zf.namelist():
+                m = _PPTX_SLIDE_RE.match(name)
+                if m:
+                    slide_entries.append((int(m.group(1)), name))
+            slide_entries.sort(key=lambda item: item[0])
+            sections: list[ExtractedSection] = []
+            for idx, entry in slide_entries:
+                root = ET.fromstring(zf.read(entry))
+                texts = [
+                    elem.text.strip()
+                    for elem in root.iter()
+                    if (elem.tag.endswith("}t") or elem.tag == "t")
+                    and elem.text
+                    and elem.text.strip()
+                ]
+                cleaned = _clean_text("\n".join(texts))
+                if cleaned:
+                    sections.append(
+                        ExtractedSection(
+                            section_label=f"Slide {idx}",
+                            text=cleaned,
+                            page_number=idx,
+                        )
+                    )
+            return sections
+    except ExtractionError:
+        raise
+    except Exception as exc:
+        raise ExtractionError(f"Invalid PPTX file '{path.name}': {exc}") from exc
+
+
+def _extract_image_ocr(
+    path: Path, *, ocr_fn: Callable[[Path], str] | None = None
+) -> list[ExtractedSection]:
+    if ocr_fn is None:
+        from jarvis.tools.builtin.winrt_ocr import WinRtOcrBackend
+
+        raw_text = WinRtOcrBackend().recognize_image_file(path)
+    else:
+        raw_text = ocr_fn(path)
+    cleaned = _clean_text(raw_text)
+    if not cleaned:
+        return []
+    return [ExtractedSection(section_label="Image OCR", text=cleaned)]
+
+
 def extract_document_sections(
     path: Path,
     *,
     max_file_size_bytes: int = _DEFAULT_MAX_BYTES,
+    image_ocr_fn: Callable[[Path], str] | None = None,
 ) -> list[ExtractedSection]:
     """Extract structured sections from a local file without native C extension risks."""
     if not path.exists() or not path.is_file():
@@ -377,10 +495,16 @@ def extract_document_sections(
         return _extract_docx(path, max_uncompressed_bytes=zip_limit)
     if ext == ".xlsx":
         return _extract_xlsx(path, max_uncompressed_bytes=zip_limit)
+    if ext == ".pptx":
+        return _extract_pptx(path, max_uncompressed_bytes=zip_limit)
+    if ext in IMAGE_EXTENSIONS:
+        return _extract_image_ocr(path, ocr_fn=image_ocr_fn)
     if ext in {".md", ".markdown"}:
         return _extract_markdown(path)
     if ext in {".csv", ".tsv"}:
         return _extract_csv_or_tsv(path)
+    if ext in CODE_EXTENSIONS:
+        return _extract_code_sections(path)
 
     cleaned = _clean_text(_read_decoded_text(path))
     if not cleaned:
@@ -391,6 +515,13 @@ def extract_document_sections(
 def _split_long_block(text: str, chunk_chars: int, overlap_chars: int) -> list[str]:
     if len(text) <= chunk_chars:
         return [text]
+
+    rs = rs_module()
+    if rs is not None:
+        try:
+            return list(rs.chunk_text_fast(text, chunk_chars, overlap_chars))
+        except OSError:
+            pass
 
     pieces: list[str] = []
     start = 0
@@ -449,6 +580,8 @@ def chunk_sections(
 
 
 __all__ = [
+    "CODE_EXTENSIONS",
+    "IMAGE_EXTENSIONS",
     "SUPPORTED_DOC_EXTENSIONS",
     "TEXT_EXTENSIONS",
     "DocumentChunkDraft",

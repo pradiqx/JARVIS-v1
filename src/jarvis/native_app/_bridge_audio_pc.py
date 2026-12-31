@@ -9,9 +9,16 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6 import QtCore, QtWidgets
 
+from jarvis.audio.bt_hfp import (
+    open_windows_bluetooth_settings,
+    open_windows_sound_recording,
+)
+from jarvis.audio.earbuds import resolve_mode_devices, test_microphone_sync, test_speaker_sync
+from jarvis.brain.offline_fallback import list_local_ollama_models
 from jarvis.config.settings import save_user_settings
 from jarvis.native_app._collectors import (
     collect_audio_devices,
+    collect_earbuds_state_sync,
     collect_running_windows_sync,
     collect_start_menu_apps_sync,
     collect_voices_sync,
@@ -78,6 +85,338 @@ class _BridgeAudioPcMixin:
 
         self._run_bg(_op, on_success=_ok, error_prefix="Audio switch failed")
 
+    @QtCore.Slot()
+    def refreshEarbudsState(self: Any) -> None:
+        def _load() -> dict[str, Any]:
+            return collect_earbuds_state_sync(self._settings)
+
+        async def _op(_mgr: SessionManager) -> dict[str, Any]:
+            return await asyncio.to_thread(_load)
+
+        def _apply(d: dict[str, Any]) -> None:
+            self._earbuds_connected = bool(d.get("connected", False))
+            self._earbuds_status_text = str(d.get("statusText") or "Not Detected")
+            self._earbuds_device_info = str(d.get("deviceInfo") or "")
+            self._earbuds_mic_active = bool(d.get("micActive", False))
+            self._earbuds_output_active = bool(d.get("outputActive", False))
+            self._earbuds_hfp_output_active = bool(d.get("hfpOutputActive", False))
+            self._earbuds_hfp_state = str(d.get("hfpState") or "unknown")
+            self._earbuds_hfp_hint = str(d.get("hfpHint") or "")
+            self._earbuds_waiting_for_mic = bool(d.get("waitingForHfpMic", False))
+            self._earbuds_devices_list = list(d.get("devices") or [])
+            self._earbuds_mic_options = list(d.get("micOptions") or [])
+            self._earbuds_speaker_options = list(d.get("speakerOptions") or [])
+            self.settingsChanged.emit()
+
+        if self._manager is not None and self._loop is not None:
+            self._run_bg(
+                _op, on_success=_apply, error_prefix="Earbuds scan failed", track_busy=False
+            )
+        else:
+            _apply(_load())
+
+    @QtCore.Slot(str)
+    def setAudioMode(self: Any, mode: str) -> None:
+        target_mode = "earbuds" if mode.strip().lower() == "earbuds" else "system"
+
+        async def _op(mgr: SessionManager) -> Any:
+            route = await mgr.set_audio_mode(target_mode)
+            save_user_settings(mgr.settings)
+            return route
+
+        def _ok(route: Any) -> None:
+            self._input_device_name = str(route.input_label)
+            self._output_device_name = str(route.output_label)
+            kind = (
+                "warn"
+                if (route.disconnected_fallback or route.hybrid_mic_fallback)
+                else "success"
+            )
+            self._set_banner(str(route.message), kind)
+            self.settingsChanged.emit()
+            self.refreshEarbudsState()
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Audio mode switch failed")
+
+    @QtCore.Slot(str)
+    def selectEarbudsTarget(self: Any, device_name: str) -> None:
+        clean = device_name.strip()
+        if not clean:
+            return
+
+        async def _op(mgr: SessionManager) -> None:
+            mgr.settings.audio.earbuds.target_device_name = clean
+            mgr.settings.audio.earbuds.input_device = None
+            mgr.settings.audio.earbuds.output_device = None
+            save_user_settings(mgr.settings)
+            if mgr.settings.audio.earbuds.mode == "earbuds":
+                await mgr.set_audio_mode("earbuds", target_device_name=clean)
+
+        def _ok(_res: Any) -> None:
+            self._set_banner(f"Target earbuds set to {clean}.", "success")
+            self.refreshEarbudsState()
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed setting target earbuds")
+
+    @QtCore.Slot(str, str)
+    def selectEarbudsEndpoint(self: Any, kind: str, device_key: str) -> None:
+        clean = device_key.strip()
+        dev_val: int | str | None = None
+        if clean:
+            dev_val = int(clean) if clean.lstrip("-").isdigit() else clean
+
+        async def _op(mgr: SessionManager) -> None:
+            if kind == "input":
+                mgr.settings.audio.earbuds.input_device = dev_val
+            else:
+                mgr.settings.audio.earbuds.output_device = dev_val
+            save_user_settings(mgr.settings)
+            if mgr.settings.audio.earbuds.mode == "earbuds":
+                await mgr.set_audio_mode("earbuds")
+
+        def _ok(_res: Any) -> None:
+            self._set_banner(f"Updated earbuds {kind} preference.", "success")
+            self.refreshEarbudsState()
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Earbuds endpoint update failed")
+
+    @QtCore.Slot(bool)
+    def setEarbudsAutoFallback(self: Any, enabled: bool) -> None:
+        async def _op(mgr: SessionManager) -> None:
+            mgr.settings.audio.earbuds.auto_fallback_to_system = bool(enabled)
+            save_user_settings(mgr.settings)
+
+        def _ok(_res: Any) -> None:
+            self.settingsChanged.emit()
+            state_lbl = "enabled" if enabled else "disabled"
+            self._set_banner(f"Earbuds auto-fallback {state_lbl}.", "info")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed updating auto-fallback")
+
+    @QtCore.Slot()
+    def connectEarbudsMic(self: Any) -> None:
+        self._earbuds_hfp_connecting = True
+        self._earbuds_test_result = "Activating Windows Hands-Free mic and rescanning audio..."
+        self.settingsChanged.emit()
+
+        async def _op(mgr: SessionManager) -> tuple[bool, Any, Any]:
+            return await mgr.connect_earbuds_mic()
+
+        def _ok(res: tuple[bool, Any, Any]) -> None:
+            ready, diag, route = res
+            self._earbuds_hfp_connecting = False
+            self._earbuds_hfp_state = str(diag.capture_state)
+            self._earbuds_hfp_hint = str(diag.hint)
+            self._earbuds_waiting_for_mic = bool(route.waiting_for_hfp_mic)
+            self._input_device_name = str(route.input_label)
+            self._output_device_name = str(route.output_label)
+            msg = str(route.message) if ready else f"{diag.summary} {diag.hint}".strip()
+            self._earbuds_test_result = msg
+            self._set_banner(msg, "success" if ready else "warn")
+            self.settingsChanged.emit()
+            self.refreshEarbudsState()
+
+        def _err(err: Exception) -> None:
+            self._earbuds_hfp_connecting = False
+            self._earbuds_test_result = f"Connect earbuds mic failed: {err}"
+            self.settingsChanged.emit()
+
+        self._run_bg(
+            _op,
+            on_success=_ok,
+            on_error=_err,
+            error_prefix="Connect earbuds mic failed",
+        )
+
+    @QtCore.Slot(str)
+    def setEarbudsMicMode(self: Any, mic_mode: str) -> None:
+        clean = "push_to_talk" if mic_mode.strip().lower() == "push_to_talk" else "always_on"
+
+        async def _op(mgr: SessionManager) -> Any:
+            route = await mgr.set_earbuds_mic_mode(clean)
+            save_user_settings(mgr.settings)
+            return route
+
+        def _ok(route: Any) -> None:
+            self._input_device_name = str(route.input_label)
+            self._output_device_name = str(route.output_label)
+            self._earbuds_ptt_active = bool(route.ptt_active)
+            self._earbuds_waiting_for_mic = bool(route.waiting_for_hfp_mic)
+            self._set_banner(str(route.message), "warn" if route.waiting_for_hfp_mic else "success")
+            self.settingsChanged.emit()
+            self.refreshEarbudsState()
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Listening mode update failed")
+
+    @QtCore.Slot()
+    def triggerEarbudsPtt(self: Any) -> None:
+        self._earbuds_ptt_active = True
+        self.settingsChanged.emit()
+
+        async def _op(mgr: SessionManager) -> Any:
+            return await mgr.trigger_earbuds_ptt()
+
+        def _ok(route: Any) -> None:
+            self._earbuds_ptt_active = bool(route.ptt_active)
+            self._earbuds_waiting_for_mic = bool(route.waiting_for_hfp_mic)
+            self._input_device_name = str(route.input_label)
+            self._output_device_name = str(route.output_label)
+            self._set_banner(
+                f"Listening via {route.input_label}."
+                if not route.waiting_for_hfp_mic
+                else str(route.message),
+                "warn" if route.waiting_for_hfp_mic else "info",
+            )
+            self.settingsChanged.emit()
+
+        def _err(_err_exc: Exception) -> None:
+            self._earbuds_ptt_active = False
+            self.settingsChanged.emit()
+
+        self._run_bg(_op, on_success=_ok, on_error=_err, error_prefix="Tap-to-talk failed")
+
+    @QtCore.Slot(str)
+    def setEarbudsPttHotkey(self: Any, hotkey: str) -> None:
+        clean = hotkey.strip()
+        if not clean:
+            self._set_banner("Tap-to-talk hotkey cannot be empty.", "warn")
+            return
+
+        async def _op(mgr: SessionManager) -> str:
+            if self._ptt_hotkey_reloader is not None:
+                ok_hk, msg = self._ptt_hotkey_reloader(clean)
+                if not ok_hk:
+                    raise RuntimeError(msg)
+                mgr.settings.audio.earbuds.ptt_hotkey = clean
+                save_user_settings(mgr.settings)
+                return msg
+            mgr.settings.audio.earbuds.ptt_hotkey = clean
+            save_user_settings(mgr.settings)
+            return f"Tap-to-talk hotkey saved as {clean}."
+
+        def _ok(msg: str) -> None:
+            self.settingsChanged.emit()
+            self._set_banner(msg, "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="PTT hotkey update failed")
+
+    @QtCore.Slot(bool)
+    def setEarbudsPairHfpOutput(self: Any, enabled: bool) -> None:
+        async def _op(mgr: SessionManager) -> None:
+            mgr.settings.audio.earbuds.pair_hfp_output_with_mic = bool(enabled)
+            save_user_settings(mgr.settings)
+            if mgr.settings.audio.earbuds.mode == "earbuds":
+                await mgr.set_audio_mode("earbuds")
+
+        def _ok(_res: Any) -> None:
+            self.settingsChanged.emit()
+            self.refreshEarbudsState()
+            state_lbl = "enabled" if enabled else "disabled"
+            self._set_banner(f"Auto-pair Hands-Free speaker {state_lbl}.", "info")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed updating HFP speaker pairing")
+
+    @QtCore.Slot(bool)
+    def setEarbudsAutoWatchHfp(self: Any, enabled: bool) -> None:
+        async def _op(mgr: SessionManager) -> None:
+            mgr.settings.audio.earbuds.auto_watch_hfp = bool(enabled)
+            save_user_settings(mgr.settings)
+
+        def _ok(_res: Any) -> None:
+            self.settingsChanged.emit()
+            state_lbl = "enabled" if enabled else "disabled"
+            self._set_banner(f"Auto-watch for earbuds mic {state_lbl}.", "info")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed updating auto-watch")
+
+    @QtCore.Slot()
+    def openWindowsBluetoothSettings(self: Any) -> None:
+        ok = open_windows_bluetooth_settings()
+        if not ok:
+            self._set_banner("Could not open Windows Bluetooth Settings.", "warn")
+
+    @QtCore.Slot()
+    def openWindowsSoundRecording(self: Any) -> None:
+        ok = open_windows_sound_recording()
+        if not ok:
+            self._set_banner("Could not open Windows Sound Recording settings.", "warn")
+
+    @QtCore.Slot()
+    def testEarbudsMic(self: Any) -> None:
+        self._earbuds_testing = True
+        self._earbuds_test_result = "Recording 1s sample to test microphone..."
+        self.settingsChanged.emit()
+
+        def _run() -> dict[str, Any]:
+            route = resolve_mode_devices(
+                self._settings.model_copy(
+                    update={
+                        "audio": self._settings.audio.model_copy(
+                            update={
+                                "earbuds": self._settings.audio.earbuds.model_copy(
+                                    update={"mode": "earbuds"}
+                                )
+                            }
+                        )
+                    }
+                ),
+                pnp_rows=[],
+            )
+            return test_microphone_sync(route.input_spec, duration_s=1.0)
+
+        async def _op(_mgr: SessionManager) -> dict[str, Any]:
+            return await asyncio.to_thread(_run)
+
+        def _ok(res: dict[str, Any]) -> None:
+            self._earbuds_testing = False
+            self._earbuds_test_result = str(res.get("message") or "")
+            self.settingsChanged.emit()
+            self._set_banner(
+                self._earbuds_test_result, "success" if res.get("ok") else "warn"
+            )
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Mic test failed", track_busy=False)
+
+    @QtCore.Slot()
+    def testEarbudsSpeaker(self: Any) -> None:
+        self._earbuds_testing = True
+        self._earbuds_test_result = "Playing test chime on earbuds speaker..."
+        self.settingsChanged.emit()
+
+        def _run() -> dict[str, Any]:
+            eb = self._settings.audio.earbuds
+            spec = eb.output_device
+            if spec is None:
+                route = resolve_mode_devices(
+                    self._settings.model_copy(
+                        update={
+                            "audio": self._settings.audio.model_copy(
+                                update={"earbuds": eb.model_copy(update={"mode": "earbuds"})}
+                            )
+                        }
+                    ),
+                    pnp_rows=[],
+                )
+                spec = (
+                    route.output_spec
+                    if not route.disconnected_fallback
+                    else eb.target_device_name
+                )
+            return test_speaker_sync(spec)
+
+        async def _op(_mgr: SessionManager) -> dict[str, Any]:
+            return await asyncio.to_thread(_run)
+
+        def _ok(res: dict[str, Any]) -> None:
+            self._earbuds_testing = False
+            self._earbuds_test_result = str(res.get("message") or "")
+            self.settingsChanged.emit()
+            self._set_banner(
+                self._earbuds_test_result, "success" if res.get("ok") else "warn"
+            )
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Speaker test failed", track_busy=False)
+
     @QtCore.Slot(str, str)
     def searchVoices(self: Any, query: str, language_filter: str) -> None:
         self._voice_fetch_status = "Searching Gemini Live voices..."
@@ -136,7 +475,7 @@ class _BridgeAudioPcMixin:
 
     @QtCore.Slot(str)
     def setPersonaRegister(self: Any, register: str) -> None:
-        if register not in {"respectful_tanglish", "casual_buddy", "formal_butler"}:
+        if register not in {"direct", "respectful_tanglish", "casual_buddy", "formal_butler"}:
             return
 
         async def _op(mgr: SessionManager) -> None:
@@ -198,14 +537,26 @@ class _BridgeAudioPcMixin:
             s.brain.enable_google_search = bool(google_search)
             s.tools.enable_windows_toasts = bool(toasts)
             s.tools.default_location = default_location.strip() or None
-            if hotkey.strip():
-                s.gui.hotkey = hotkey.strip()
+            old_hotkey = s.gui.hotkey
+            new_hotkey = hotkey.strip() or old_hotkey
+            hotkey_note = ""
+            if new_hotkey != old_hotkey and self._hotkey_reloader is not None:
+                ok_hk, hk_msg = self._hotkey_reloader(new_hotkey)
+                if ok_hk:
+                    s.gui.hotkey = new_hotkey
+                    hotkey_note = f" {hk_msg}"
+                else:
+                    hotkey_note = f" Hotkey unchanged ({hk_msg})."
+            elif new_hotkey != old_hotkey:
+                s.gui.hotkey = new_hotkey
             save_user_settings(s)
             await mgr.reconnect_with_updated_config()
+            return hotkey_note
 
-        def _ok(_res: Any) -> None:
+        def _ok(note: str) -> None:
             self.settingsChanged.emit()
-            self._set_banner("Audio & voice tuning saved.", "success")
+            kind = "warn" if "unchanged" in note else "success"
+            self._set_banner(f"Audio & voice tuning saved.{note}", kind)
 
         self._run_bg(_op, on_success=_ok, error_prefix="Failed saving settings")
 
@@ -220,6 +571,106 @@ class _BridgeAudioPcMixin:
             self._set_banner("Played gentle test chime through selected speaker.", "info")
         except Exception as exc:
             self._set_banner(f"Test chime failed: {exc}", "warn")
+
+    @QtCore.Slot()
+    def refreshOllamaModels(self: Any) -> None:
+        async def _op(mgr: SessionManager) -> list[str]:
+            return await list_local_ollama_models(mgr.settings.offline.ollama_base_url)
+
+        def _ok(models: list[str]) -> None:
+            active = str(self._settings.offline.ollama_model or "").strip()
+            merged = list(models)
+            if active and active not in merged:
+                merged.insert(0, active)
+            if merged != self._ollama_models:
+                self._ollama_models = merged
+                self.ollamaModelsChanged.emit()
+            if models:
+                self._set_banner(
+                    f"Found {len(models)} local Ollama model(s).", "success"
+                )
+            else:
+                self._set_banner(
+                    "Ollama unreachable or no models installed locally.", "warn"
+                )
+
+        if self._manager is not None and self._loop is not None:
+            self._run_bg(
+                _op,
+                on_success=_ok,
+                error_prefix="Ollama model lookup failed",
+                track_busy=False,
+            )
+        else:
+            _ok([])
+
+    @QtCore.Slot(str, str, str, bool)
+    def saveOfflineAiSettings(
+        self: Any,
+        ollama_model: str,
+        ollama_vision_model: str,
+        tts_backend: str,
+        affective_dialog: bool,
+    ) -> None:
+        async def _op(mgr: SessionManager) -> None:
+            s = mgr.settings
+            if ollama_model.strip():
+                s.offline.ollama_model = ollama_model.strip()
+            s.offline.ollama_vision_model = ollama_vision_model.strip()
+            if tts_backend in {"auto", "kokoro_onnx", "winrt_warm", "sapi5", "none"}:
+                s.offline.tts_backend = tts_backend  # type: ignore[assignment]
+            s.brain.enable_affective_dialog = bool(affective_dialog)
+            save_user_settings(s)
+            await mgr.reconnect_with_updated_config()
+
+        def _ok(_res: Any) -> None:
+            self._ollama_model = str(self._settings.offline.ollama_model)
+            self.settingsChanged.emit()
+            self.schedulesHealthChanged.emit()
+            self._set_banner("Local AI & neural voice settings saved.", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed saving Local AI settings")
+
+    @QtCore.Slot(str)
+    def setGroundingMode(self: Any, grounding_mode: str) -> None:
+        mode = grounding_mode.strip().lower()
+        if mode not in {"strict", "balanced", "creative"}:
+            return
+
+        async def _op(mgr: SessionManager) -> None:
+            s = mgr.settings
+            s.brain.grounding_mode = mode  # type: ignore[assignment]
+            save_user_settings(s)
+            await mgr.reconnect_with_updated_config()
+
+        def _ok(_res: Any) -> None:
+            self.settingsChanged.emit()
+            self._set_banner(f"Grounding mode set to {mode}.", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed saving grounding mode")
+
+    @QtCore.Slot(str, str)
+    def saveResponseSafetySettings(
+        self: Any,
+        gemini_safety_mode: str,
+        custom_instructions: str,
+    ) -> None:
+        mode = gemini_safety_mode.strip().lower()
+        if mode not in {"off", "relaxed", "default"}:
+            mode = "off"
+
+        async def _op(mgr: SessionManager) -> None:
+            s = mgr.settings
+            s.brain.gemini_safety_mode = mode  # type: ignore[assignment]
+            s.brain.custom_instructions = custom_instructions.strip()
+            save_user_settings(s)
+            await mgr.reconnect_with_updated_config()
+
+        def _ok(_res: Any) -> None:
+            self.settingsChanged.emit()
+            self._set_banner("Response filter & custom instructions saved.", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Failed saving filter settings")
 
     # ------------------------------------------------------------------
     # Tab 2: PC, Files, Vision & Browser Slots
@@ -251,7 +702,7 @@ class _BridgeAudioPcMixin:
 
         async def _op(mgr: SessionManager) -> dict[str, Any]:
             data = await asyncio.to_thread(_gather)
-            tabs = await mgr.browser_manager.list_tabs()
+            tabs = await mgr.browser_manager.peek_tabs()
             data["tabs"] = tabs
             data["browserStatus"] = mgr.browser_manager.status()
             data["visionStats"] = mgr.vision_controller.stats
@@ -284,11 +735,13 @@ class _BridgeAudioPcMixin:
                 ]
             )
             st = d.get("browserStatus") or {}
-            running = bool(st.get("running", False))
+            running = bool(st.get("managed_process_running") or st.get("running") or tabs)
+            port = st.get("active_cdp_port") or st.get("cdp_port")
+            port_hint = f" on port {port}" if port else ""
             self._browser_status_text = (
-                f"Connected ({len(tabs)} open tab(s))"
+                f"Connected ({len(tabs)} open tab(s){port_hint})"
                 if running
-                else "Browser not connected — open a URL to start or attach."
+                else "Browser idle — open a URL or click Refresh Tabs to start."
             )
             vs = d.get("visionStats") or {}
             self._vision_frames_sent = int(vs.get("frames_sent", 0) or 0)
@@ -430,11 +883,35 @@ class _BridgeAudioPcMixin:
 
     @QtCore.Slot(str)
     def refreshApps(self: Any, query: str) -> None:
-        self._apps_model.set_items(collect_start_menu_apps_sync(query))
+        if self._manager is None or self._loop is None or self._loop.is_closed():
+            self._apps_model.set_items(collect_start_menu_apps_sync(query))
+            return
+
+        async def _op(_mgr: SessionManager) -> list[dict[str, str]]:
+            return await asyncio.to_thread(collect_start_menu_apps_sync, query)
+
+        self._run_bg(
+            _op,
+            on_success=lambda rows: self._apps_model.set_items(rows),
+            error_prefix="App scan failed",
+            track_busy=False,
+        )
 
     @QtCore.Slot(str)
     def refreshWindows(self: Any, query: str) -> None:
-        self._windows_model.set_items(collect_running_windows_sync(query))
+        if self._manager is None or self._loop is None or self._loop.is_closed():
+            self._windows_model.set_items(collect_running_windows_sync(query))
+            return
+
+        async def _op(_mgr: SessionManager) -> list[dict[str, Any]]:
+            return await asyncio.to_thread(collect_running_windows_sync, query)
+
+        self._run_bg(
+            _op,
+            on_success=lambda rows: self._windows_model.set_items(rows),
+            error_prefix="Window list failed",
+            track_busy=False,
+        )
 
     @QtCore.Slot(str)
     def launchApp(self: Any, target: str) -> None:
@@ -507,9 +984,11 @@ class _BridgeAudioPcMixin:
                     for t in tabs
                 ]
             )
-            running = bool(st.get("running", False))
+            running = bool(st.get("managed_process_running") or st.get("running") or tabs)
+            port = st.get("active_cdp_port") or st.get("cdp_port")
+            port_hint = f" on port {port}" if port else ""
             self._browser_status_text = (
-                f"Connected ({len(tabs)} tab(s) active)"
+                f"Connected ({len(tabs)} tab(s) active{port_hint})"
                 if running
                 else "Browser offline — enter a URL and click Open Tab."
             )
@@ -523,7 +1002,7 @@ class _BridgeAudioPcMixin:
 
         async def _op(mgr: SessionManager) -> dict[str, Any]:
             return await self._run_tool_on_loop(
-                mgr, "browser_tabs", {"action": "new", "url": target}
+                mgr, "browser_tabs", {"action": "new_tab", "url": target}
             )
 
         def _ok(res: dict[str, Any]) -> None:
@@ -542,7 +1021,7 @@ class _BridgeAudioPcMixin:
 
         async def _op(mgr: SessionManager) -> dict[str, Any]:
             return await self._run_tool_on_loop(
-                mgr, "browser_tabs", {"action": "switch", "target_id": tid}
+                mgr, "browser_tabs", {"action": "switch_tab", "target_id": tid}
             )
 
         def _ok(_res: dict[str, Any]) -> None:
@@ -558,7 +1037,7 @@ class _BridgeAudioPcMixin:
 
         async def _op(mgr: SessionManager) -> dict[str, Any]:
             return await self._run_tool_on_loop(
-                mgr, "browser_tabs", {"action": "close", "target_id": tid}
+                mgr, "browser_tabs", {"action": "close_tab", "target_id": tid}
             )
 
         def _ok(_res: dict[str, Any]) -> None:
@@ -578,10 +1057,25 @@ class _BridgeAudioPcMixin:
 
     @QtCore.Slot(str)
     def openFolder(self: Any, folder_path: str) -> None:
-        resolved, rows = list_folder_entries_sync(folder_path, filter_text=self._file_filter)
-        self._current_folder = resolved
-        self._files_model.set_items(rows)
-        self.filesChanged.emit()
+        if self._manager is None or self._loop is None or self._loop.is_closed():
+            resolved, rows = list_folder_entries_sync(folder_path, filter_text=self._file_filter)
+            self._current_folder = resolved
+            self._files_model.set_items(rows)
+            self.filesChanged.emit()
+            return
+
+        flt = self._file_filter
+
+        async def _op(_mgr: SessionManager) -> tuple[str, list[dict[str, Any]]]:
+            return await asyncio.to_thread(list_folder_entries_sync, folder_path, filter_text=flt)
+
+        def _ok(out: tuple[str, list[dict[str, Any]]]) -> None:
+            resolved, rows = out
+            self._current_folder = resolved
+            self._files_model.set_items(rows)
+            self.filesChanged.emit()
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Folder open failed", track_busy=False)
 
     @QtCore.Slot()
     def openParentFolder(self: Any) -> None:
@@ -591,8 +1085,7 @@ class _BridgeAudioPcMixin:
     @QtCore.Slot(str)
     def filterFolder(self: Any, text: str) -> None:
         self._file_filter = text
-        _, rows = list_folder_entries_sync(self._current_folder, filter_text=text)
-        self._files_model.set_items(rows)
+        self.openFolder(self._current_folder)
 
     @QtCore.Slot(str)
     def selectFile(self: Any, path_str: str) -> None:

@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import threading
+from typing import Any
 
 from jarvis.audio.pcm import apply_fade_out_int16, bytes_to_int16
+from jarvis.core.native_accel import rs_module
 
 
 class PCMByteRingBuffer:
@@ -30,42 +32,65 @@ class PCMByteRingBuffer:
             min(max(0, fade_out_bytes), aligned_cap) // sample_width_bytes
         ) * sample_width_bytes
 
-        self._buf = bytearray(aligned_cap)
-        self._read_pos = 0
-        self._write_pos = 0
-        self._size = 0
-        self._primed = self._prebuffer == 0
-        self._eos = False
-        self._overflow_count = 0
-        self._underrun_count = 0
-        self._lock = threading.Lock()
+        rs = rs_module()
+        self._rust: Any | None = None
+        if rs is not None:
+            rust_cls = getattr(rs, "RustPCMByteRingBuffer", None)
+            if rust_cls is not None:
+                self._rust = rust_cls(
+                    capacity_bytes,
+                    prebuffer_bytes,
+                    fade_out_bytes,
+                    sample_width_bytes,
+                )
+
+        if self._rust is None:
+            self._buf = bytearray(aligned_cap)
+            self._read_pos = 0
+            self._write_pos = 0
+            self._size = 0
+            self._primed = self._prebuffer == 0
+            self._eos = False
+            self._overflow_count = 0
+            self._underrun_count = 0
+            self._lock = threading.Lock()
 
     @property
     def capacity_bytes(self) -> int:
         """Maximum ring buffer capacity in bytes."""
+        if self._rust is not None:
+            return int(self._rust.capacity_bytes)
         return self._capacity
 
     @property
     def available_bytes(self) -> int:
         """Currently buffered unread bytes."""
+        if self._rust is not None:
+            return int(self._rust.available_bytes)
         with self._lock:
             return self._size
 
     @property
     def overflow_count(self) -> int:
         """Total bytes dropped due to producer overflow."""
+        if self._rust is not None:
+            return int(self._rust.overflow_count)
         with self._lock:
             return self._overflow_count
 
     @property
     def underrun_count(self) -> int:
         """Total mid-stream underruns where playback starved before EOS."""
+        if self._rust is not None:
+            return int(self._rust.underrun_count)
         with self._lock:
             return self._underrun_count
 
     @property
     def is_primed(self) -> bool:
         """Return True once pre-buffer threshold has been reached for active playback."""
+        if self._rust is not None:
+            return bool(self._rust.is_primed)
         with self._lock:
             return self._primed
 
@@ -78,6 +103,9 @@ class PCMByteRingBuffer:
 
     def mark_end_of_stream(self) -> None:
         """Allow draining any remaining bytes below the prebuffer threshold."""
+        if self._rust is not None:
+            self._rust.mark_end_of_stream()
+            return
         with self._lock:
             self._eos = True
             if self._size > 0:
@@ -87,6 +115,9 @@ class PCMByteRingBuffer:
         """Append PCM bytes into the ring buffer, dropping oldest bytes on overflow."""
         if not data:
             return 0
+        if self._rust is not None:
+            payload = data if isinstance(data, bytes) else bytes(data)
+            return int(self._rust.write(payload))
         aligned_len = (len(data) // self._sample_width) * self._sample_width
         if aligned_len == 0:
             return 0
@@ -137,6 +168,9 @@ class PCMByteRingBuffer:
         """Read num_bytes for the speaker callback, returning (pcm_bytes, underrun)."""
         if num_bytes <= 0:
             return b"", False
+        if self._rust is not None:
+            chunk, underrun = self._rust.read(num_bytes)
+            return chunk, bool(underrun)
 
         with self._lock:
             if not self._primed:
@@ -164,6 +198,10 @@ class PCMByteRingBuffer:
 
     def flush(self, soft: bool = True) -> int:
         """Clear queued playback immediately, optionally preserving a 5 ms fade-out tail."""
+        if self._rust is not None:
+            if soft:
+                return int(self._rust.flush_with_fade())
+            return int(self._rust.clear())
         with self._lock:
             discarded = self._size
             if discarded == 0:

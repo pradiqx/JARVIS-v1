@@ -90,8 +90,8 @@ Rectangle {
         // Unified Quick Ask + Ctrl+K Command Palette Trigger
         RowLayout {
             Layout.fillWidth: true
-            Layout.minimumWidth: 200
-            Layout.maximumWidth: 420
+            Layout.minimumWidth: 140
+            Layout.maximumWidth: 300
             spacing: 6
 
             StudioField {
@@ -99,12 +99,18 @@ Rectangle {
                 Layout.fillWidth: true
                 leadingIcon: "sparkles"
                 clearable: true
-                placeholderText: "Ask JARVIS in English or Tamil..."
+                placeholderText: "Ask JARVIS in English or Tanglish..."
                 onAccepted: {
-                    if (jarvisBridge && text.trim().length > 0) {
+                    if (jarvisBridge && text.trim().length > 0 && !jarvisBridge.actionBusy) {
                         jarvisBridge.sendText(text)
-                        text = ""
                     }
+                }
+            }
+
+            Connections {
+                target: jarvisBridge ? jarvisBridge : null
+                function onFormCleared(formId) {
+                    if (formId === "chat_input") askInput.text = ""
                 }
             }
 
@@ -114,10 +120,10 @@ Rectangle {
                 text: "Send"
                 variant: "primary"
                 compact: true
+                enabled: jarvisBridge ? !jarvisBridge.actionBusy : true
                 onClicked: {
                     if (jarvisBridge && askInput.text.trim().length > 0) {
                         jarvisBridge.sendText(askInput.text)
-                        askInput.text = ""
                     }
                 }
             }
@@ -191,7 +197,9 @@ Rectangle {
                 badgeText: jarvisBridge ? String(jarvisBridge.pendingCount) : "0"
                 variant: "danger"
                 compact: true
-                onClicked: { if (jarvisBridge) jarvisBridge.setActiveTab(5) }
+                ToolTip.visible: hovered
+                ToolTip.text: "Open Activity & Approval Audit"
+                onClicked: { if (jarvisBridge) jarvisBridge.openSecuritySubTab(3) }
             }
 
             StudioButton {
@@ -202,6 +210,24 @@ Rectangle {
                 ToolTip.visible: hovered
                 ToolTip.text: "Toggle Conversation Drawer (Ctrl+/)"
                 onClicked: { if (jarvisBridge) jarvisBridge.toggleConversationPanel() }
+            }
+
+            StudioButton {
+                iconName: "help"
+                variant: (jarvisBridge && jarvisBridge.guideOpen) ? "primary" : "secondary"
+                compact: true
+                ToolTip.visible: hovered
+                ToolTip.text: "Feature Guide — ask how to use anything (F1)"
+                onClicked: { if (jarvisBridge) jarvisBridge.toggleGuidePanel() }
+            }
+
+            StudioButton {
+                iconName: "sparkles"
+                variant: (jarvisBridge && jarvisBridge.miniOrbVisible) ? "primary" : "secondary"
+                compact: true
+                ToolTip.visible: hovered
+                ToolTip.text: "Toggle Floating Mini-Orb"
+                onClicked: { if (jarvisBridge) jarvisBridge.toggleMiniOrb() }
             }
 
             StudioButton {

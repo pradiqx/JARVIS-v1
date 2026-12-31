@@ -323,12 +323,15 @@ class DesktopOnboardingService:
         desktop: bool = True,
         start_menu: bool = True,
         start_sleeping: bool = False,
+        launch_mode: str | None = None,
     ) -> ShortcutInstallResult:
-        """Create Windows .lnk shortcuts pointing to pythonw.exe -m jarvis.main --gui."""
+        """Create Windows .lnk shortcuts pointing to pythonw.exe -m jarvis.main --app|--gui."""
         icon_path = ensure_orb_icon(self._settings.data_path / "jarvis_orb.ico")
         target_exe = self.resolve_pythonw_executable()
         work_dir = self._settings.jarvis_home
-        gui_args = "-m jarvis.main --gui" + (" --start-sleeping" if start_sleeping else "")
+        mode = (launch_mode or self._settings.onboarding.launch_mode or "app").strip().lower()
+        mode_flag = "--gui" if mode == "gui" else "--app"
+        gui_args = f"-m jarvis.main {mode_flag}" + (" --start-sleeping" if start_sleeping else "")
 
         targets: list[tuple[str, Path]] = []
         if desktop:
@@ -385,11 +388,13 @@ class DesktopOnboardingService:
             message=f"Created {' & '.join(created_labels)} pythonw.exe shortcut(s).",
         )
 
-    def set_autostart(self, enabled: bool) -> bool:
-        """Enable or disable HKCU Run autostart invoking pythonw.exe --gui --start-sleeping."""
+    def set_autostart(self, enabled: bool, *, launch_mode: str | None = None) -> bool:
+        """Toggle HKCU Run autostart invoking pythonw.exe (--app or --gui) --start-sleeping."""
         if enabled:
             pyw = self.resolve_pythonw_executable()
-            cmd = f'"{pyw}" -m jarvis.main --gui --start-sleeping'
+            mode = (launch_mode or self._settings.onboarding.launch_mode or "app").strip().lower()
+            mode_flag = "--gui" if mode == "gui" else "--app"
+            cmd = f'"{pyw}" -m jarvis.main {mode_flag} --start-sleeping'
             self._registry.set_run_command(_RUN_VALUE_NAME, cmd)
         else:
             self._registry.delete_run_command(_RUN_VALUE_NAME)

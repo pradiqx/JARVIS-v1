@@ -424,7 +424,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--register",
-        choices=["respectful_tanglish", "casual_buddy", "formal_butler"],
+        choices=["direct", "respectful_tanglish", "casual_buddy", "formal_butler"],
         default=None,
         help="Override persona speaking register for --live-cli.",
     )

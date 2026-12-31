@@ -2,14 +2,17 @@
 .SYNOPSIS
     Install or remove WinError-4551-safe Windows shortcuts and HKCU Run autostart for JARVIS v1.
 .DESCRIPTION
-    Creates native .lnk shortcuts launching ".venv\Scripts\pythonw.exe -m jarvis.main --gui"
+    Creates native .lnk shortcuts launching ".venv\Scripts\pythonw.exe -m jarvis.main --app"
+    (or --gui when -Mode gui is passed)
     so JARVIS opens cleanly without unsigned PyInstaller .exe Application Control blocks.
 #>
 param(
     [switch]$Desktop = $true,
     [switch]$StartMenu = $true,
     [switch]$Autostart = $false,
-    [switch]$Uninstall = $false
+    [switch]$Uninstall = $false,
+    [ValidateSet("app", "gui")]
+    [string]$Mode = "app"
 )
 
 $ErrorActionPreference = "Stop"
@@ -52,7 +55,7 @@ $Shell = New-Object -ComObject WScript.Shell
 if ($Desktop) {
     $Sc = $Shell.CreateShortcut($DesktopLnk)
     $Sc.TargetPath = $PythonW
-    $Sc.Arguments = "-m jarvis.main --gui"
+    $Sc.Arguments = "-m jarvis.main --$Mode"
     $Sc.WorkingDirectory = $ProjectRoot
     if (Test-Path $IconPath) { $Sc.IconLocation = "$IconPath,0" }
     $Sc.Description = "JARVIS Personal Voice & Desktop Assistant"
@@ -65,7 +68,7 @@ if ($StartMenu) {
     if (-not (Test-Path $StartDir)) { New-Item -ItemType Directory -Path $StartDir -Force | Out-Null }
     $Sc = $Shell.CreateShortcut($StartMenuLnk)
     $Sc.TargetPath = $PythonW
-    $Sc.Arguments = "-m jarvis.main --gui"
+    $Sc.Arguments = "-m jarvis.main --$Mode"
     $Sc.WorkingDirectory = $ProjectRoot
     if (Test-Path $IconPath) { $Sc.IconLocation = "$IconPath,0" }
     $Sc.Description = "JARVIS Personal Voice & Desktop Assistant"
@@ -75,6 +78,6 @@ if ($StartMenu) {
 
 if ($Autostart) {
     New-Item -Path $RunKeyPath -Force | Out-Null
-    Set-ItemProperty -Path $RunKeyPath -Name "JARVIS" -Value "`"$PythonW`" -m jarvis.main --gui --start-sleeping"
-    Write-Host "Enabled HKCU Run autostart for JARVIS (--start-sleeping)."
+    Set-ItemProperty -Path $RunKeyPath -Name "JARVIS" -Value "`"$PythonW`" -m jarvis.main --$Mode --start-sleeping"
+    Write-Host "Enabled HKCU Run autostart for JARVIS (--$Mode --start-sleeping)."
 }

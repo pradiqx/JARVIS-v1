@@ -160,16 +160,19 @@ Item {
                 { label: "Compose & Drafts", icon: "send" },
                 { label: "Calendar", icon: "calendar" },
                 { label: "Drive & Contacts", icon: "folder" },
-                { label: "Notes, Tasks & Timers", icon: "clock", badge: jarvisBridge ? (jarvisBridge.alertsModel.count + jarvisBridge.notesModel.count) : 0 }
+                { label: "Notes, Tasks & Timers", icon: "clock", badge: jarvisBridge ? (jarvisBridge.alertsModel.count + jarvisBridge.notesModel.count) : 0 },
+                { label: "Telegram Gateway", icon: "chat", badge: jarvisBridge ? jarvisBridge.telegramPairedCount : 0 }
             ]
             onActivated: function(idx) {
                 root.subTab = idx
                 if (jarvisBridge) {
-                    if (idx === 0 && jarvisBridge.workspaceConnected) jarvisBridge.loadGmailInbox("INBOX", "")
+                    jarvisBridge.notifySubTabChanged(idx)
+                    if (idx === 0 && jarvisBridge.workspaceConnected) jarvisBridge.loadGmailInbox(mailLabelBox.currentText, mailQueryField.text)
                     else if (idx === 1 && jarvisBridge.workspaceConnected) jarvisBridge.loadGmailDrafts()
-                    else if (idx === 2 && jarvisBridge.workspaceCanWrite) jarvisBridge.loadCalendarEvents("")
-                    else if (idx === 3 && jarvisBridge.workspaceCanWrite) jarvisBridge.loadDriveFiles("")
+                    else if (idx === 2 && jarvisBridge.workspaceCanWrite) jarvisBridge.loadCalendarEvents(calQ.text)
+                    else if (idx === 3 && jarvisBridge.workspaceCanWrite) jarvisBridge.loadDriveFiles(driveQ.text)
                     else if (idx === 4) jarvisBridge.loadProductivity()
+                    else if (idx === 5) jarvisBridge.refreshTelegramStatus()
                 }
             }
         }
@@ -387,13 +390,27 @@ Item {
                 Item { Layout.fillWidth: true }
                 StudioButton {
                     text: "Save Draft"
+                    enabled: jarvisBridge ? !jarvisBridge.actionBusy : true
                     onClicked: { if (jarvisBridge) jarvisBridge.sendOrDraftEmail("draft", compTo.text, compSubj.text, compBody.text, compCc.text) }
                 }
                 StudioButton {
                     iconName: "send"
                     text: "Send Email"
                     variant: "primary"
+                    enabled: jarvisBridge ? (!jarvisBridge.actionBusy && compTo.text.trim().length > 0) : false
                     onClicked: { if (jarvisBridge) jarvisBridge.sendOrDraftEmail("send", compTo.text, compSubj.text, compBody.text, compCc.text) }
+                }
+            }
+
+            Connections {
+                target: jarvisBridge ? jarvisBridge : null
+                function onFormCleared(formId) {
+                    if (formId === "compose_email") {
+                        compTo.text = ""
+                        compCc.text = ""
+                        compSubj.text = ""
+                        compBody.text = ""
+                    }
                 }
             }
 
@@ -710,6 +727,151 @@ Item {
                         StudioButton { visible: kind === "task" && !completed; iconName: "check"; text: "Done"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.completeTask(itemId) } }
                         StudioButton { iconName: "trash"; text: "Delete"; variant: "soft_danger"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.deleteNoteTask(itemId) } }
                     }
+                }
+            }
+        }
+
+        // SUB-TAB 5: Always-On Telegram Mobile Gateway
+        StudioCard {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.subTab === 5
+            title: "Telegram Mobile Gateway & Remote Approvals"
+            subtitle: jarvisBridge ? jarvisBridge.telegramStatusText : "Connect a personal Telegram bot for away alerts and 1-tap action approvals."
+            iconName: "chat"
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceSm
+
+                StudioBadge {
+                    text: (jarvisBridge && jarvisBridge.telegramHasToken) ? "Token Saved" : "No Token"
+                    tone: (jarvisBridge && jarvisBridge.telegramHasToken) ? "success" : "warning"
+                }
+                StudioBadge {
+                    text: (jarvisBridge && jarvisBridge.telegramRunning) ? "Bot Online" : "Offline"
+                    tone: (jarvisBridge && jarvisBridge.telegramRunning) ? "accent" : "neutral"
+                }
+                StudioBadge {
+                    text: (jarvisBridge ? jarvisBridge.telegramPairedCount : 0) + " Paired"
+                    tone: (jarvisBridge && jarvisBridge.telegramPairedCount > 0) ? "success" : "neutral"
+                }
+                Item { Layout.fillWidth: true }
+                StudioButton {
+                    iconName: "refresh"
+                    text: "Refresh"
+                    compact: true
+                    onClicked: { if (jarvisBridge) jarvisBridge.refreshTelegramStatus() }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceSm
+
+                StudioField {
+                    id: tgTokenField
+                    Layout.fillWidth: true
+                    echoMode: TextInput.Password
+                    placeholderText: (jarvisBridge && jarvisBridge.telegramHasToken) ? "Bot token stored encrypted (enter new token to replace)" : "Paste BotFather token (123456:ABC...)"
+                }
+
+                StudioButton {
+                    iconName: "check"
+                    text: "Save Bot Settings"
+                    variant: "primary"
+                    onClicked: {
+                        if (jarvisBridge) {
+                            jarvisBridge.saveTelegramConfig(
+                                tgTokenField.text,
+                                tgEnabledSwitch.checked,
+                                tgAlertsSwitch.checked,
+                                tgConfirmSwitch.checked,
+                                tgRepliesSwitch.checked
+                            )
+                            tgTokenField.text = ""
+                        }
+                    }
+                }
+            }
+
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceXs
+
+                StudioSwitch {
+                    id: tgEnabledSwitch
+                    label: "Enable always-on Telegram Bot long-polling"
+                    checked: jarvisBridge ? jarvisBridge.telegramEnabled : false
+                    onToggled: function(v) { checked = v }
+                }
+                StudioSwitch {
+                    id: tgConfirmSwitch
+                    label: "Send Tier-2 & Tier-3 Approve/Deny buttons to Telegram"
+                    checked: jarvisBridge ? jarvisBridge.telegramForwardConfirmations : true
+                    onToggled: function(v) { checked = v }
+                }
+                StudioSwitch {
+                    id: tgAlertsSwitch
+                    label: "Forward timers, routines & warning alerts to phone"
+                    checked: jarvisBridge ? jarvisBridge.telegramForwardAlerts : true
+                    onToggled: function(v) { checked = v }
+                }
+                StudioSwitch {
+                    id: tgRepliesSwitch
+                    label: "Forward JARVIS spoken/text replies to paired Telegram chat"
+                    checked: jarvisBridge ? jarvisBridge.telegramForwardReplies : true
+                    onToggled: function(v) { checked = v }
+                }
+            }
+
+            Rectangle { Layout.fillWidth: true; height: 1; color: Tokens.border }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Tokens.spaceMd
+
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: 2
+                    Text {
+                        text: "One-Time Phone Pairing"
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontSm
+                        font.weight: Font.DemiBold
+                        color: Tokens.textPrimary
+                    }
+                    Text {
+                        Layout.fillWidth: true
+                        text: (jarvisBridge && jarvisBridge.telegramPairingCode)
+                              ? ("Send `/pair " + jarvisBridge.telegramPairingCode + "` to your bot in Telegram within 5 minutes.")
+                              : "Generate a 6-digit code, then message `/pair <code>` to your Telegram bot from your phone."
+                        font.family: Tokens.fontFamily
+                        font.pixelSize: Tokens.fontXs
+                        color: Tokens.textSecondary
+                        wrapMode: Text.WordWrap
+                    }
+                }
+
+                StudioBadge {
+                    visible: jarvisBridge ? jarvisBridge.telegramPairingCode.length > 0 : false
+                    text: jarvisBridge ? jarvisBridge.telegramPairingCode : ""
+                    tone: "accent"
+                }
+
+                StudioButton {
+                    iconName: "key"
+                    text: "Generate Pairing Code"
+                    variant: "secondary"
+                    onClicked: { if (jarvisBridge) jarvisBridge.startTelegramPairing() }
+                }
+
+                StudioButton {
+                    visible: jarvisBridge ? jarvisBridge.telegramPairedCount > 0 : false
+                    iconName: "trash"
+                    text: "Unpair All"
+                    variant: "soft_danger"
+                    onClicked: { if (jarvisBridge) jarvisBridge.unpairTelegramAll() }
                 }
             }
         }

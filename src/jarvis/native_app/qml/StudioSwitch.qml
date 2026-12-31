@@ -7,7 +7,6 @@ Row {
     property string label: ""
     property string hint: ""
     property bool checked: false
-    property bool enabled: true
     signal toggled(bool newValue)
 
     spacing: Tokens.spaceMd
@@ -44,31 +43,43 @@ Row {
             hoverEnabled: true
             cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
             activeFocusOnTab: true
+            Accessible.role: Accessible.CheckBox
+            Accessible.name: root.label.length > 0 ? root.label : "Toggle option"
             Keys.onSpacePressed: root.toggled(!root.checked)
+            Keys.onReturnPressed: root.toggled(!root.checked)
             onClicked: root.toggled(!root.checked)
         }
     }
 
-    Column {
+    MouseArea {
         anchors.verticalCenter: parent.verticalCenter
-        spacing: 2
+        implicitWidth: labelCol.implicitWidth
+        implicitHeight: labelCol.implicitHeight
         visible: root.label.length > 0 || root.hint.length > 0
+        enabled: root.enabled
+        cursorShape: root.enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: root.toggled(!root.checked)
 
-        Text {
-            visible: root.label.length > 0
-            text: root.label
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontSm
-            font.weight: Font.Medium
-            color: root.enabled ? Tokens.textPrimary : Tokens.textMuted
-        }
+        Column {
+            id: labelCol
+            spacing: 2
 
-        Text {
-            visible: root.hint.length > 0
-            text: root.hint
-            font.family: Tokens.fontFamily
-            font.pixelSize: Tokens.fontXs
-            color: Tokens.textSecondary
+            Text {
+                visible: root.label.length > 0
+                text: root.label
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontSm
+                font.weight: Font.Medium
+                color: root.enabled ? Tokens.textPrimary : Tokens.textMuted
+            }
+
+            Text {
+                visible: root.hint.length > 0
+                text: root.hint
+                font.family: Tokens.fontFamily
+                font.pixelSize: Tokens.fontXs
+                color: Tokens.textSecondary
+            }
         }
     }
 }

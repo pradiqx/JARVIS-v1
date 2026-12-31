@@ -26,6 +26,22 @@ class AppConfig(BaseModel):
     cache_dir: str = ".cache"
 
 
+class EarbudsConfig(BaseModel):
+    """Independent Bluetooth earbuds preferences (non-destructive alongside System Audio)."""
+
+    mode: Literal["system", "earbuds"] = "system"
+    target_device_name: str = "OnePlus Nord Buds 4 Pro"
+    input_device: str | int | None = None
+    output_device: str | int | None = None
+    auto_fallback_to_system: bool = True
+    prefer_handsfree_mic: bool = True
+    mic_mode: Literal["always_on", "push_to_talk"] = "always_on"
+    pair_hfp_output_with_mic: bool = True
+    auto_connect_hfp: bool = True
+    auto_watch_hfp: bool = True
+    ptt_hotkey: str = "Ctrl+Shift+Space"
+
+
 class AudioConfig(BaseModel):
     """Audio stream parameters for 16 kHz capture and 24 kHz playback."""
 
@@ -33,19 +49,28 @@ class AudioConfig(BaseModel):
     output_sample_rate: int = Field(default=24000, ge=8000, le=48000)
     channels: int = Field(default=1, ge=1, le=2)
     chunk_ms: int = Field(default=20, ge=10, le=100)
-    prebuffer_ms: int = Field(default=40, ge=0, le=500)
+    prebuffer_ms: int = Field(default=20, ge=0, le=500)
     playback_buffer_seconds: float = Field(default=8.0, ge=1.0, le=30.0)
     fade_out_ms: int = Field(default=5, ge=0, le=50)
     rms_emit_hz: int = Field(default=25, ge=5, le=60)
     capture_queue_max_frames: int = Field(default=100, ge=10, le=1000)
     vad_threshold: float = Field(default=0.5, ge=0.05, le=0.95)
-    vad_silence_ms: int = Field(default=650, ge=150, le=3000)
+    vad_silence_ms: int = Field(default=420, ge=150, le=3000)
     preroll_ms: int = Field(default=500, ge=100, le=2000)
     echo_guard_mode: Literal["full_duplex", "adaptive_vad", "half_duplex"] = "half_duplex"
     echo_vad_threshold: float = Field(default=0.85, ge=0.3, le=0.99)
-    echo_tail_holdoff_ms: int = Field(default=450, ge=100, le=1500)
+    echo_tail_holdoff_ms: int = Field(default=220, ge=100, le=1500)
     input_device: str | int | None = None
     output_device: str | int | None = None
+    dsp_enabled: bool = True
+    dsp_hpf_hz: float = Field(default=80.0, ge=20.0, le=300.0)
+    dsp_noise_gate: bool = True
+    dsp_agc_enabled: bool = True
+    dsp_agc_target_rms: float = Field(default=0.09, ge=0.02, le=0.3)
+    dsp_agc_max_gain_db: float = Field(default=15.0, ge=0.0, le=24.0)
+    smart_echo_guard: bool = True
+    low_latency_streams: bool = True
+    earbuds: EarbudsConfig = Field(default_factory=EarbudsConfig)
 
 
 class BrainConfig(BaseModel):
@@ -58,10 +83,26 @@ class BrainConfig(BaseModel):
     voice_name: str | None = "ta-in-techagent-2"
     voice_language_code: str | None = None
     language_mode: Literal["adaptive", "english", "tamil"] = "adaptive"
-    persona_register: Literal["respectful_tanglish", "casual_buddy", "formal_butler"] = (
-        "respectful_tanglish"
+    persona_register: Literal["direct", "respectful_tanglish", "casual_buddy", "formal_butler"] = (
+        "direct"
     )
+    gemini_safety_mode: Literal["off", "relaxed", "default"] = "off"
+    grounding_mode: Literal["strict", "balanced", "creative"] = "strict"
+    custom_instructions: str = ""
     enable_google_search: bool = False
+    enable_affective_dialog: bool = False
+    enable_proactive_audio: bool = False
+
+    @field_validator("gemini_safety_mode", mode="before")
+    @classmethod
+    def _coerce_yaml_bool_safety_mode(cls, value: Any) -> Any:
+        if value is False:
+            return "off"
+        if value is True:
+            return "default"
+        if isinstance(value, str):
+            return value.strip().lower()
+        return value
 
 
 class LifecycleConfig(BaseModel):
@@ -240,16 +281,19 @@ _DEFAULT_OFFLINE_TOOLS: list[str] = [
 
 
 class OfflineConfig(BaseModel):
-    """Local Ollama + SAPI5/optional faster-whisper offline fallback settings."""
+    """Local Ollama + neural/WinRT/SAPI5 + optional faster-whisper offline fallback settings."""
 
     enabled: bool = True
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = "qwen2.5:3b"
+    ollama_vision_model: str = ""
     request_timeout_seconds: float = Field(default=90.0, ge=5.0, le=180.0)
     cloud_reconnect_probe_seconds: float = Field(default=45.0, ge=10.0, le=300.0)
     stt_backend: Literal["auto", "faster_whisper", "sapi5", "none"] = "auto"
     whisper_model_size: str = "base"
-    tts_backend: Literal["auto", "sapi5", "none"] = "auto"
+    tts_backend: Literal["auto", "kokoro_onnx", "winrt_warm", "sapi5", "none"] = "auto"
+    kokoro_voice: str = "af_heart"
+    stream_sentences: bool = True
     tts_english_voice: str = "Microsoft David Desktop"
     tts_tamil_voice: str = "Microsoft Valluvar"
     max_history_turns: int = Field(default=12, ge=2, le=40)
@@ -304,6 +348,8 @@ class RagConfig(BaseModel):
     default_top_k: int = Field(default=5, ge=1, le=20)
     auto_inject_context: bool = False
     auto_inject_max_chunks: int = Field(default=2, ge=1, le=5)
+    watched_folders: list[str] = Field(default_factory=list)
+    watch_sync_interval_seconds: float = Field(default=5.0, ge=1.0, le=300.0)
 
 
 class OnboardingConfig(BaseModel):
@@ -312,6 +358,21 @@ class OnboardingConfig(BaseModel):
     completed: bool = False
     desktop_shortcut_created: bool = False
     autostart_enabled: bool = False
+    launch_mode: Literal["app", "gui"] = "app"
+
+
+class TelegramGatewayConfig(BaseModel):
+    """Always-on encrypted Telegram Bot gateway settings & paired allowlist."""
+
+    enabled: bool = False
+    bot_username: str = ""
+    allowed_user_ids: list[int] = Field(default_factory=list)
+    allowed_chat_ids: list[int] = Field(default_factory=list)
+    poll_timeout_seconds: int = Field(default=25, ge=5, le=50)
+    forward_assistant_replies: bool = True
+    forward_alerts: bool = True
+    forward_confirmations: bool = True
+    api_base_url: str = "https://api.telegram.org"
 
 
 class WebPanelConfig(BaseModel):
@@ -327,7 +388,7 @@ class WebPanelConfig(BaseModel):
     reduced_motion: bool = False
     sidebar_collapsed: bool = False
     developer_mode: bool = False
-    safety_preset: Literal["strict", "balanced", "autonomous"] = "balanced"
+    safety_preset: Literal["strict", "balanced", "autonomous"] = "autonomous"
 
     @field_validator("theme", mode="before")
     @classmethod
@@ -383,6 +444,7 @@ class JarvisSettings(BaseSettings):
     workflows: WorkflowsConfig = Field(default_factory=WorkflowsConfig)
     rag: RagConfig = Field(default_factory=RagConfig)
     onboarding: OnboardingConfig = Field(default_factory=OnboardingConfig)
+    telegram: TelegramGatewayConfig = Field(default_factory=TelegramGatewayConfig)
     web: WebPanelConfig = Field(default_factory=WebPanelConfig)
     security: SecurityPolicyConfig = Field(default_factory=SecurityPolicyConfig)
 
@@ -534,6 +596,7 @@ def save_user_settings(settings: JarvisSettings, path: Path | None = None) -> Pa
             "workflows",
             "rag",
             "onboarding",
+            "telegram",
             "web",
         )
     }

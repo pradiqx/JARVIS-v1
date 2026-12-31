@@ -101,7 +101,7 @@ Rectangle {
                 TextField {
                     id: searchField
                     Layout.fillWidth: true
-                    placeholderText: "Jump to a tab, trigger a quick action, or search 78+ tools..."
+                    placeholderText: "Jump to a tab, trigger a quick action, or search " + (jarvisBridge ? jarvisBridge.toolsModel.count : 0) + " tools..."
                     font.family: Tokens.fontFamily
                     font.pixelSize: Tokens.fontMd
                     color: Tokens.textPrimary

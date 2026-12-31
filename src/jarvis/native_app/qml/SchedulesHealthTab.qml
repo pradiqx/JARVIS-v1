@@ -177,8 +177,16 @@ Item {
                         columnSpacing: Tokens.spaceSm
                         rowSpacing: Tokens.spaceSm
                         StudioField { id: wfName; Layout.fillWidth: true; placeholderText: "Routine Name" }
-                        StudioCombo { id: wfTrigType; Layout.fillWidth: true; model: ["interval", "cron"] }
-                        StudioField { id: wfSchedule; Layout.fillWidth: true; placeholderText: "Minutes (e.g. 60) or Cron (0 8 * * 1-5)" }
+                        StudioCombo { id: wfTrigType; Layout.fillWidth: true; model: ["interval", "cron", "voice_phrase"] }
+                        StudioField {
+                            id: wfSchedule
+                            Layout.fillWidth: true
+                            placeholderText: wfTrigType.currentText === "voice_phrase"
+                                ? "Phrases, comma-separated (e.g. morning briefing, kalai update)"
+                                : (wfTrigType.currentText === "cron"
+                                    ? "Cron expression (e.g. 0 8 * * 1-5)"
+                                    : "Repeat every N minutes (e.g. 60)")
+                        }
                         StudioField { id: wfTool; Layout.fillWidth: true; placeholderText: "Optional tool (e.g. get_weather)" }
                         StudioField { id: wfMsg; Layout.fillWidth: true; placeholderText: "Notification message" }
                         StudioButton {
@@ -421,6 +429,38 @@ Item {
                         font.pixelSize: Tokens.fontXs
                         color: Tokens.textSecondary
                         wrapMode: Text.WordWrap
+                    }
+
+                    // Responsive 24-tick CPU & RAM Canvas sparklines
+                    RowLayout {
+                        Layout.fillWidth: true
+                        spacing: Tokens.spaceLg
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "CPU History (recent samples)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.font2Xs; color: Tokens.textMuted }
+                            StudioSparkline {
+                                Layout.fillWidth: true
+                                height: 28
+                                values: jarvisBridge ? jarvisBridge.cpuHistory : []
+                                maxValue: 100
+                                barColor: (jarvisBridge && jarvisBridge.cpuPercent > 85) ? Tokens.danger : Tokens.accent
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Memory History (recent samples)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.font2Xs; color: Tokens.textMuted }
+                            StudioSparkline {
+                                Layout.fillWidth: true
+                                height: 28
+                                values: jarvisBridge ? jarvisBridge.ramHistory : []
+                                maxValue: 100
+                                barColor: Tokens.info
+                            }
+                        }
                     }
 
                     ListView {

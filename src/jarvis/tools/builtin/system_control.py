@@ -15,6 +15,7 @@ from typing import Any, Literal, Protocol
 import psutil
 from pydantic import BaseModel, Field
 
+from jarvis.core.native_accel import rs_module
 from jarvis.security.tiers import RiskTier
 from jarvis.tools.base import BaseTool, EmptyArgs, ToolResult
 
@@ -74,10 +75,7 @@ class WindowsSystemBackend:
 
     def get_system_status(self) -> dict[str, Any]:
         """Collect live CPU, RAM, disk, battery, and uptime telemetry."""
-        cpu_percent = round(float(psutil.cpu_percent(interval=0.1)), 1)
-        vm = psutil.virtual_memory()
-
-        disks: dict[str, dict[str, float]] = {}
+        anchors: list[str] = []
         seen_anchors: set[str] = set()
         for candidate in (self._workspace_root, Path("C:/")):
             anchor = candidate.anchor or str(candidate)
@@ -85,6 +83,66 @@ class WindowsSystemBackend:
             if key in seen_anchors:
                 continue
             seen_anchors.add(key)
+            anchors.append(anchor)
+
+        rs = rs_module()
+        if rs is not None and anchors:
+            try:
+                snap = rs.get_system_status_fast(anchors[0])
+                disk_path = str(snap.get("disk_path") or anchors[0])
+                disks: dict[str, dict[str, float]] = {}
+                if snap.get("disk_total_gb") is not None and float(snap["disk_total_gb"]) > 0:
+                    disks[disk_path] = {
+                        "free_gb": round(float(snap["disk_free_gb"]), 1),
+                        "total_gb": round(float(snap["disk_total_gb"]), 1),
+                        "percent_used": round(float(snap["disk_percent"]), 1),
+                    }
+                for extra_anchor in anchors[1:]:
+                    if extra_anchor.upper() == disk_path.upper():
+                        continue
+                    try:
+                        usage = psutil.disk_usage(extra_anchor)
+                        disks[extra_anchor] = {
+                            "free_gb": round(usage.free / (1024**3), 1),
+                            "total_gb": round(usage.total / (1024**3), 1),
+                            "percent_used": round(float(usage.percent), 1),
+                        }
+                    except OSError:
+                        continue
+
+                batt_pct = snap.get("battery_percent")
+                if batt_pct is None:
+                    battery_info: dict[str, Any] = {
+                        "has_battery": False,
+                        "power_source": "AC",
+                    }
+                else:
+                    battery_info = {
+                        "has_battery": True,
+                        "percent": round(float(batt_pct)),
+                        "plugged_in": bool(snap.get("battery_plugged")),
+                        "minutes_left": None,
+                    }
+
+                uptime_s = max(0.0, float(snap.get("uptime_seconds", 0.0)))
+                return {
+                    "cpu_percent": round(float(snap["cpu_percent"]), 1),
+                    "cpu_cores_logical": int(snap.get("cpu_cores_logical") or 1),
+                    "ram_used_gb": round(float(snap["ram_used_gb"]), 2),
+                    "ram_total_gb": round(float(snap["ram_total_gb"]), 2),
+                    "ram_percent": round(float(snap["ram_percent"]), 1),
+                    "disks": disks,
+                    "battery": battery_info,
+                    "uptime": _format_uptime(uptime_s),
+                }
+            except OSError:
+                pass
+
+        cpu_percent = round(float(psutil.cpu_percent(interval=None)), 1)
+        vm = psutil.virtual_memory()
+
+        disks = {}
+        for anchor in anchors:
             try:
                 usage = psutil.disk_usage(anchor)
                 disks[anchor] = {
@@ -97,7 +155,7 @@ class WindowsSystemBackend:
 
         batt = psutil.sensors_battery()
         if batt is None:
-            battery_info: dict[str, Any] = {
+            battery_info = {
                 "has_battery": False,
                 "power_source": "AC",
             }
@@ -144,6 +202,13 @@ class WindowsSystemBackend:
 
     def get_volume(self) -> tuple[int, bool]:
         """Read current Windows master speaker volume (0..100) and mute state."""
+        rs = rs_module()
+        if rs is not None:
+            try:
+                level, muted = rs.get_volume_fast()
+                return _clamp_percent(int(level)), bool(muted)
+            except OSError:
+                pass
 
         def _read(ep: Any) -> tuple[int, bool]:
             scalar = float(ep.GetMasterVolumeLevelScalar())
@@ -155,6 +220,13 @@ class WindowsSystemBackend:
     def set_volume(self, level: int) -> tuple[int, bool]:
         """Set Windows master speaker volume (0..100)."""
         clamped = _clamp_percent(level)
+        rs = rs_module()
+        if rs is not None:
+            try:
+                updated, muted = rs.set_volume_fast(clamped)
+                return _clamp_percent(int(updated)), bool(muted)
+            except OSError:
+                pass
 
         def _write(ep: Any) -> tuple[int, bool]:
             ep.SetMasterVolumeLevelScalar(clamped / 100.0, None)
@@ -165,11 +237,19 @@ class WindowsSystemBackend:
 
     def set_mute(self, muted: bool) -> tuple[int, bool]:
         """Mute or unmute the default Windows speaker endpoint."""
+        flag = bool(muted)
+        rs = rs_module()
+        if rs is not None:
+            try:
+                level, is_muted = rs.set_mute_fast(flag)
+                return _clamp_percent(int(level)), bool(is_muted)
+            except OSError:
+                pass
 
         def _write(ep: Any) -> tuple[int, bool]:
-            ep.SetMute(1 if muted else 0, None)
+            ep.SetMute(1 if flag else 0, None)
             scalar = float(ep.GetMasterVolumeLevelScalar())
-            return _clamp_percent(round(scalar * 100)), muted
+            return _clamp_percent(round(scalar * 100)), flag
 
         return self._with_endpoint_volume(_write)
 
@@ -199,11 +279,27 @@ class WindowsSystemBackend:
     ) -> str:
         """Trigger Windows lock, sleep, restart, or shutdown."""
         if action == "lock":
+            rs = rs_module()
+            if rs is not None:
+                try:
+                    if bool(rs.lock_workstation_fast()):
+                        return "Workstation locked."
+                    raise RuntimeError("Windows LockWorkStation failed.")
+                except OSError:
+                    pass
             ok = bool(ctypes.windll.user32.LockWorkStation())
             if not ok:
                 raise RuntimeError("Windows LockWorkStation failed.")
             return "Workstation locked."
         if action == "sleep":
+            rs = rs_module()
+            if rs is not None:
+                try:
+                    if bool(rs.suspend_system_fast()):
+                        return "System entering sleep mode."
+                    raise RuntimeError("Windows SetSuspendState failed.")
+                except OSError:
+                    pass
             ok = bool(ctypes.windll.powrprof.SetSuspendState(0, 1, 0))
             if not ok:
                 raise RuntimeError("Windows SetSuspendState failed.")

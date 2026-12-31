@@ -19,7 +19,7 @@ DisconnectCallback = Callable[[str], Awaitable[None] | None]
 
 @dataclass(frozen=True)
 class TurnMetrics:
-    """Latency and transcript metrics captured for a single conversational turn."""
+    """Latency, transcript, and token usage metrics captured for a conversational turn."""
 
     turn_index: int
     ttfa_ms: float | None
@@ -28,6 +28,9 @@ class TurnMetrics:
     interrupted: bool = False
     language: str | None = None
     interaction_status: str | None = None
+    prompt_tokens: int | None = None
+    response_tokens: int | None = None
+    total_tokens: int | None = None
 
 
 class SessionEngine(ABC):

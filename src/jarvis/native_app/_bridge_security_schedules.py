@@ -12,6 +12,8 @@ from PySide6 import QtCore, QtWidgets
 
 from jarvis.config.settings import save_user_settings
 from jarvis.native_app._collectors import (
+    build_action_tier_groups,
+    classify_tool_category,
     collect_telemetry_sync,
     format_audit_rows,
     format_memory_fact_rows,
@@ -26,6 +28,7 @@ from jarvis.native_app._collectors import (
 )
 from jarvis.onboarding.desktop import DesktopOnboardingService
 from jarvis.security.dpapi_secrets import DPAPISecretStore
+from jarvis.security.presets import apply_safety_preset_for_manager
 from jarvis.workflows.config import (
     WorkflowDefinition,
     WorkflowStepSpec,
@@ -74,9 +77,25 @@ class _BridgeSecuritySchedulesMixin:
         svc = DesktopOnboardingService(mgr.settings)
         self._autostart_enabled = svc.is_autostart_enabled()
         self._safety_preset = str(mgr.settings.web.safety_preset)
+        self._refresh_action_tiers_only()
         self.refreshOnboardingChecks()
         self._refresh_memory_only()
         self._refresh_audit_only()
+        self.securityMemoryChanged.emit()
+
+    def _refresh_action_tiers_only(self: Any) -> None:
+        mgr = self._manager
+        if mgr is None:
+            return
+        groups, custom_count, summary = build_action_tier_groups(
+            mgr.tool_registry.list_tools(),
+            mgr.policy_engine,
+            query=self._action_tier_query,
+            tier_filter=self._action_tier_filter,
+        )
+        self._action_tier_groups = groups
+        self._custom_tier_override_count = custom_count
+        self._action_tier_summary = summary
         self.securityMemoryChanged.emit()
 
     def _refresh_memory_only(self: Any) -> None:
@@ -96,6 +115,13 @@ class _BridgeSecuritySchedulesMixin:
             return
         entries = mgr.audit_logger.search(limit=80)
         counts = mgr.audit_logger.summary_counts()
+        series = mgr.audit_logger.telemetry_series(days=1)
+        hourly_raw = series.get("hourly_24h") or []
+        self._hourly_audit_counts = [
+            int(row.get("allowed", 0)) + int(row.get("denied", 0)) for row in hourly_raw[:24]
+        ]
+        while len(self._hourly_audit_counts) < 24:
+            self._hourly_audit_counts.append(0)
         self._audit_model.set_items(format_audit_rows(entries))
         total = counts.get("total", len(entries))
         denied = counts.get("denied", 0)
@@ -108,29 +134,26 @@ class _BridgeSecuritySchedulesMixin:
             return
 
         async def _op(mgr: SessionManager) -> None:
-            mgr.settings.web.safety_preset = preset  # type: ignore[assignment]
-            await mgr.reset_tool_risk_tiers()
-            if preset == "strict":
-                await mgr.set_tool_risk_tier("open_url", "confirm")
-                await mgr.set_tool_risk_tier("open_app", "confirm")
-                mgr.settings.security.default_external_mcp_tier = "restricted"
-                mgr.settings.security.confirmation_timeout_seconds = 45
-            else:
-                mgr.settings.security.default_external_mcp_tier = "confirm"
-                mgr.settings.security.confirmation_timeout_seconds = 30
-            mgr.confirmation_broker._timeout_seconds = (
-                mgr.settings.security.confirmation_timeout_seconds
-            )
+            await apply_safety_preset_for_manager(mgr, preset)
             save_user_settings(mgr.settings)
 
         def _ok(_res: Any) -> None:
             self._safety_preset = preset
+            self._vision_enabled = bool(
+                self._manager.vision_controller.enabled if self._manager else False
+            )
+            self.visionChanged.emit()
             self.refreshSecurityAndMemory()
             self.refreshExtensions()
-            label = {"strict": "Cautious", "balanced": "Balanced", "autonomous": "Streamlined"}[
+            label = {"strict": "Cautious", "balanced": "Balanced", "autonomous": "Autonomous"}[
                 preset
             ]
-            self._set_banner(f"Applied '{label}' safety preset.", "success")
+            suffix = (
+                f" ({self._custom_tier_override_count} custom kept)"
+                if self._custom_tier_override_count > 0
+                else ""
+            )
+            self._set_banner(f"Applied '{label}' safety preset{suffix}.", "success")
 
         self._run_bg(_op, on_success=_ok, error_prefix="Safety preset update failed")
 
@@ -160,6 +183,10 @@ class _BridgeSecuritySchedulesMixin:
         chosen = QtWidgets.QFileDialog.getExistingDirectory(None, "Add Allowed Workspace Folder")
         if chosen:
             self.addAllowedRoot(chosen)
+
+    @QtCore.Slot()
+    def allowUserHomeRoot(self: Any) -> None:
+        self.addAllowedRoot(str(Path.home()))
 
     @QtCore.Slot(str)
     def addAllowedRoot(self: Any, path_str: str) -> None:
@@ -240,17 +267,70 @@ class _BridgeSecuritySchedulesMixin:
         self.refreshSecurityAndMemory()
 
     @QtCore.Slot(str, str)
-    def setToolTierOverride(self: Any, tool_name: str, tier: str) -> None:
-        async def _op(mgr: SessionManager) -> None:
-            val = tier.strip().lower() or None
-            await mgr.set_tool_risk_tier(tool_name.strip(), val)
-            save_user_settings(mgr.settings)
+    def setActionTierFilter(self: Any, query: str, tier_filter: str) -> None:
+        self._action_tier_query = str(query or "")
+        cleaned = str(tier_filter or "all").strip().lower()
+        self._action_tier_filter = (
+            cleaned
+            if cleaned in {"all", "safe", "confirm", "restricted", "disabled", "custom"}
+            else "all"
+        )
+        self._refresh_action_tiers_only()
 
-        def _ok(_res: Any) -> None:
+    @QtCore.Slot(str, str)
+    def setToolTierOverride(self: Any, tool_name: str, tier: str) -> None:
+        clean_name = tool_name.strip()
+        raw_tier = tier.strip().lower()
+
+        async def _op(mgr: SessionManager) -> str | None:
+            val = raw_tier or None
+            applied = await mgr.set_tool_risk_tier(clean_name, val)
+            save_user_settings(mgr.settings)
+            return applied
+
+        def _ok(applied: str | None) -> None:
             self.refreshExtensions()
-            self._set_banner(f"Updated approval level for {tool_name}.", "success")
+            label_map = {
+                "safe": "Tier 1",
+                "confirm": "Tier 2",
+                "restricted": "Tier 3",
+                "disabled": "Off",
+            }
+            lbl = label_map.get(applied, "preset default") if applied else "preset default"
+            self._set_banner(f"{clean_name} -> {lbl}", "success")
 
         self._run_bg(_op, on_success=_ok, error_prefix="Tool tier update failed")
+
+    @QtCore.Slot(str, str)
+    def setCategoryToolTier(self: Any, category: str, tier: str) -> None:
+        target_cat = category.strip()
+        raw_tier = tier.strip().lower()
+
+        async def _op(mgr: SessionManager) -> int:
+            names = [
+                t.name
+                for t in mgr.tool_registry.list_tools()
+                if classify_tool_category(t) == target_cat
+            ]
+            if not names:
+                return 0
+            val = None if raw_tier in {"", "default"} else raw_tier
+            changed = await mgr.set_tool_risk_tiers_bulk(names, val)
+            save_user_settings(mgr.settings)
+            return changed
+
+        def _ok(changed: int) -> None:
+            self.refreshExtensions()
+            label_map = {
+                "safe": "Tier 1",
+                "confirm": "Tier 2",
+                "restricted": "Tier 3",
+                "disabled": "Off",
+            }
+            lbl = label_map.get(raw_tier, "preset default")
+            self._set_banner(f"{target_cat} -> {lbl} ({changed} updated)", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Category tier update failed")
 
     @QtCore.Slot()
     def resetAllToolTiers(self: Any) -> None:
@@ -260,7 +340,7 @@ class _BridgeSecuritySchedulesMixin:
 
         def _ok(_res: Any) -> None:
             self.refreshExtensions()
-            self._set_banner("Reset custom tool permission overrides to defaults.", "info")
+            self._set_banner("Reset custom overrides back to active preset baselines.", "info")
 
         self._run_bg(_op, on_success=_ok, error_prefix="Reset failed")
 
@@ -321,6 +401,7 @@ class _BridgeSecuritySchedulesMixin:
             )
 
         def _ok(_res: Any) -> None:
+            self.formCleared.emit("fact_form")
             self._refresh_memory_only()
             self._set_banner(f"Saved memory fact '{k}'.", "success")
 
@@ -328,12 +409,30 @@ class _BridgeSecuritySchedulesMixin:
 
     @QtCore.Slot(int)
     def forgetFact(self: Any, fact_id: int) -> None:
+        target_id = int(fact_id)
+        snap_cat = "preference"
+        snap_key = ""
+        snap_val = ""
+        if self._manager is not None:
+            for row in self._memory_facts_model.items():
+                if int(row.get("itemId", -1)) == target_id:
+                    snap_cat = str(row.get("category") or "preference")
+                    snap_key = str(row.get("key") or "")
+                    snap_val = str(row.get("value") or "")
+                    break
+
         async def _op(mgr: SessionManager) -> None:
-            await mgr.memory_manager.forget(memory_id=int(fact_id), kind="profile")
+            await mgr.memory_manager.forget(memory_id=target_id, kind="profile")
 
         def _ok(_res: Any) -> None:
             self._refresh_memory_only()
-            self._set_banner("Removed memory fact.", "info")
+            if snap_key and snap_val:
+                def _undo() -> None:
+                    self.rememberFact(snap_cat, snap_key, snap_val)
+
+                self._register_undo_toast(f"Removed '{snap_key}'.", _undo)
+            else:
+                self._set_banner("Removed memory fact.", "info")
 
         self._run_bg(_op, on_success=_ok, error_prefix="Delete fact failed")
 
@@ -427,63 +526,88 @@ class _BridgeSecuritySchedulesMixin:
         )
         if not chosen:
             return
-        rows = self._manager.audit_logger.search(limit=1000)
 
-        def _write() -> int:
-            with Path(chosen).open("w", newline="", encoding="utf-8") as fh:
-                writer = csv.writer(fh)
-                writer.writerow(
-                    [
-                        "id",
-                        "timestamp",
-                        "tool_name",
-                        "risk_tier",
-                        "decision",
-                        "channel",
-                        "outcome",
-                        "duration_ms",
-                        "args_json",
-                    ]
-                )
-                for r in rows:
+        async def _op(mgr: SessionManager) -> int:
+            rows = await asyncio.to_thread(mgr.audit_logger.search, limit=1000)
+
+            def _write() -> int:
+                with Path(chosen).open("w", newline="", encoding="utf-8") as fh:
+                    writer = csv.writer(fh)
                     writer.writerow(
                         [
-                            r.id,
-                            r.timestamp,
-                            r.tool_name,
-                            r.risk_tier,
-                            r.decision,
-                            r.channel,
-                            r.outcome,
-                            r.duration_ms,
-                            r.args_json,
+                            "id",
+                            "timestamp",
+                            "tool_name",
+                            "risk_tier",
+                            "decision",
+                            "channel",
+                            "outcome",
+                            "duration_ms",
+                            "args_json",
                         ]
                     )
-            return len(rows)
+                    for r in rows:
+                        writer.writerow(
+                            [
+                                r.id,
+                                r.timestamp,
+                                r.tool_name,
+                                r.risk_tier,
+                                r.decision,
+                                r.channel,
+                                r.outcome,
+                                r.duration_ms,
+                                r.args_json,
+                            ]
+                        )
+                return len(rows)
 
-        count = _write()
-        self._set_banner(f"Exported {count} audit row(s) to CSV.", "success")
+            return await asyncio.to_thread(_write)
+
+        self._run_bg(
+            _op,
+            on_success=lambda cnt: self._set_banner(
+                f"Exported {cnt} audit row(s) to CSV.", "success"
+            ),
+            error_prefix="Audit CSV export failed",
+        )
 
     @QtCore.Slot(str, str)
     def saveDpapiSecret(self: Any, key: str, value: str) -> None:
-        mgr = self._manager
         k = key.strip()
-        if mgr is None or not k or not value.strip():
+        v = value.strip()
+        if not k or not v:
+            self._set_banner("Enter both a secret key name and value.", "warn")
             return
-        DPAPISecretStore(mgr.settings.secrets_dpapi_path).set_secret(k, value.strip())
-        self.refreshSecurityAndMemory()
-        self.refreshExtensions()
-        self._set_banner(f"Encrypted and stored '{k}' with Windows DPAPI.", "success")
+
+        async def _op(mgr: SessionManager) -> None:
+            store = DPAPISecretStore(mgr.settings.secrets_dpapi_path)
+            await asyncio.to_thread(store.set_secret, k, v)
+
+        def _ok(_res: Any) -> None:
+            self.formCleared.emit("dpapi_secret")
+            self.refreshSecurityAndMemory()
+            self.refreshExtensions()
+            self._set_banner(f"Encrypted and stored '{k}' with Windows DPAPI.", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="DPAPI save failed")
 
     @QtCore.Slot(str)
     def deleteDpapiSecret(self: Any, key: str) -> None:
-        mgr = self._manager
-        if mgr is None or not key.strip():
+        k = key.strip()
+        if not k:
             return
-        DPAPISecretStore(mgr.settings.secrets_dpapi_path).delete_secret(key.strip())
-        self.refreshSecurityAndMemory()
-        self.refreshExtensions()
-        self._set_banner(f"Removed DPAPI secret '{key.strip()}'.", "info")
+
+        async def _op(mgr: SessionManager) -> None:
+            store = DPAPISecretStore(mgr.settings.secrets_dpapi_path)
+            await asyncio.to_thread(store.delete_secret, k)
+
+        def _ok(_res: Any) -> None:
+            self.refreshSecurityAndMemory()
+            self.refreshExtensions()
+            self._set_banner(f"Removed DPAPI secret '{k}'.", "info")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="DPAPI delete failed")
 
     @QtCore.Slot()
     def refreshOnboardingChecks(self: Any) -> None:
@@ -531,7 +655,7 @@ class _BridgeSecuritySchedulesMixin:
         )
 
     @QtCore.Slot(bool)
-    def markOnboardingComplete(self: Any, done: bool) -> None:
+    def markOnboardingComplete(self: Any, done: bool = True) -> None:
         mgr = self._manager
         if mgr is None:
             return
@@ -571,11 +695,16 @@ class _BridgeSecuritySchedulesMixin:
     @QtCore.Slot()
     def refreshTelemetryOnly(self: Any) -> None:
         async def _op(mgr: SessionManager) -> dict[str, Any]:
-            return await asyncio.to_thread(collect_telemetry_sync, mgr.settings)
+            data = await asyncio.to_thread(collect_telemetry_sync, mgr.settings)
+            data["lastTurnTokens"] = int(getattr(mgr, "last_turn_tokens", 0))
+            data["sessionTokens"] = int(getattr(mgr, "session_tokens", 0))
+            return data
 
         def _ok(d: dict[str, Any]) -> None:
             self._cpu_percent = float(d["cpuPercent"])
             self._ram_percent = float(d["ramPercent"])
+            self._cpu_history = [*self._cpu_history[-23:], round(self._cpu_percent)]
+            self._ram_history = [*self._ram_history[-23:], round(self._ram_percent)]
             self._ram_used_gb = float(d["ramUsedGb"])
             self._ram_total_gb = float(d["ramTotalGb"])
             self._battery_percent = int(d["batteryPercent"])
@@ -585,7 +714,21 @@ class _BridgeSecuritySchedulesMixin:
             self._ollama_reachable = bool(d["ollamaReachable"])
             self._ollama_model = str(d["ollamaModel"])
             self._gemini_key_status = str(d["geminiKeyStatus"])
-            self._telemetry_disks_model.set_items(d["disks"])
+            self._last_turn_tokens = int(d.get("lastTurnTokens", self._last_turn_tokens))
+            self._session_tokens = int(d.get("sessionTokens", self._session_tokens))
+            disks = d["disks"]
+            disks_key = tuple(
+                (
+                    str(item["mount"]),
+                    str(item["usedGb"]),
+                    str(item["totalGb"]),
+                    int(item["percent"]),
+                )
+                for item in disks
+            )
+            if disks_key != self._last_disks_key:
+                self._last_disks_key = disks_key
+                self._telemetry_disks_model.set_items(disks)
             self.schedulesHealthChanged.emit()
 
         if self._manager is not None and self._loop is not None:
@@ -655,6 +798,9 @@ class _BridgeSecuritySchedulesMixin:
                 trig = WorkflowTriggerSpec(type="cron", cron_expr=schedule_value.strip())
             elif tt == "one_shot":
                 trig = WorkflowTriggerSpec(type="one_shot", run_at_iso=schedule_value.strip())
+            elif tt == "voice_phrase":
+                phrases = [p.strip() for p in schedule_value.split(",") if p.strip()]
+                trig = WorkflowTriggerSpec(type="voice_phrase", voice_phrases=phrases)
             else:
                 mins = max(1, int(float(schedule_value.strip() or "60")))
                 trig = WorkflowTriggerSpec(type="interval", interval_seconds=mins * 60)

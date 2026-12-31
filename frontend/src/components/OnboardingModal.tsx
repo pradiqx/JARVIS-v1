@@ -312,7 +312,11 @@ export const OnboardingModal: React.FC = () => {
                               : "border-[var(--border-subtle)] bg-[var(--bg-input)] text-[var(--text-secondary)]"
                           }`}
                         >
-                          {m === "adaptive" ? "Adaptive (EN + தமிழ்)" : m}
+                          {m === "adaptive"
+                            ? "Adaptive (EN + Tanglish)"
+                            : m === "tamil"
+                              ? "Tanglish"
+                              : m}
                         </button>
                       ))}
                     </div>

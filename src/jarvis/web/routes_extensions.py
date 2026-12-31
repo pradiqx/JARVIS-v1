@@ -17,70 +17,16 @@ from jarvis.connectors import CustomConnectorConfig
 from jarvis.mcp_client import MCPServerConfig
 from jarvis.onboarding import DesktopOnboardingService
 from jarvis.security.dpapi_secrets import DPAPISecretStore
-from jarvis.security.tiers import RiskTier
+from jarvis.security.presets import apply_safety_preset_for_manager
 from jarvis.workflows import WorkflowDefinition, list_workflow_templates
 
 if TYPE_CHECKING:
     from jarvis.web.server import WebControlServer
 
-_STRICT_CONFIRM_TOOLS = frozenset(
-    {
-        "open_app",
-        "open_url",
-        "open_file",
-        "audio_volume",
-        "screen_brightness",
-        "control_media",
-        "focus_window",
-        "save_memory",
-        "forget_memory",
-        "manage_workflows",
-        "manage_documents",
-        "manage_notes_tasks",
-        "clipboard",
-        "delete_file",
-    }
-)
-
-_AUTONOMOUS_ROUTINE_TOOLS = frozenset(
-    {
-        "open_app",
-        "open_url",
-        "open_file",
-        "audio_volume",
-        "screen_brightness",
-        "control_media",
-        "focus_window",
-        "manage_workflows",
-        "manage_documents",
-    }
-)
-
 
 async def _apply_safety_preset(mgr: Any, preset: str) -> None:
     """Apply Strict / Balanced / Autonomous safety presets without relaxing hard rails."""
-    policy = mgr.policy_engine
-    policy.clear_tool_tier_overrides()
-    tools = mgr.tool_registry.list_tools()
-
-    if preset == "strict":
-        for tool in tools:
-            if tool.risk_tier == RiskTier.RESTRICTED:
-                continue
-            if (
-                tool.risk_tier == RiskTier.CONFIRM
-                or tool.name in _STRICT_CONFIRM_TOOLS
-                or getattr(tool, "untrusted_external_output", False)
-            ):
-                policy.set_tool_tier_override(tool.name, "confirm")
-    elif preset == "autonomous":
-        for tool in tools:
-            if tool.risk_tier == RiskTier.RESTRICTED:
-                continue
-            if tool.name in _AUTONOMOUS_ROUTINE_TOOLS:
-                policy.set_tool_tier_override(tool.name, "safe")
-
-    await mgr.refresh_tools()
+    await apply_safety_preset_for_manager(mgr, preset)
 
 
 async def _json_body(request: Request) -> dict[str, Any]:
@@ -510,12 +456,23 @@ def build_extension_routes(panel: WebControlServer) -> list[Route]:
             if b.get("language_mode") in {"adaptive", "english", "tamil"}:
                 await mgr.update_language_mode(b["language_mode"])
             if b.get("persona_register") in {
+                "direct",
                 "respectful_tanglish",
                 "casual_buddy",
                 "formal_butler",
             }:
                 s.brain.persona_register = b["persona_register"]
                 reconnect_brain = True
+            if b.get("gemini_safety_mode") in {"off", "relaxed", "default"} and (
+                s.brain.gemini_safety_mode != b["gemini_safety_mode"]
+            ):
+                s.brain.gemini_safety_mode = b["gemini_safety_mode"]
+                reconnect_brain = True
+            if "custom_instructions" in b:
+                new_ci = str(b["custom_instructions"] or "").strip()
+                if s.brain.custom_instructions != new_ci:
+                    s.brain.custom_instructions = new_ci
+                    reconnect_brain = True
             if (
                 b.get("thinking_level") in {"minimal", "low", "medium", "high"}
                 and s.brain.thinking_level != b["thinking_level"]
@@ -532,15 +489,31 @@ def build_extension_routes(panel: WebControlServer) -> list[Route]:
             ):
                 s.brain.enable_google_search = bool(b["enable_google_search"])
                 reconnect_brain = True
+            if "enable_affective_dialog" in b and (
+                s.brain.enable_affective_dialog != bool(b["enable_affective_dialog"])
+            ):
+                s.brain.enable_affective_dialog = bool(b["enable_affective_dialog"])
+                reconnect_brain = True
+            if "enable_proactive_audio" in b and (
+                s.brain.enable_proactive_audio != bool(b["enable_proactive_audio"])
+            ):
+                s.brain.enable_proactive_audio = bool(b["enable_proactive_audio"])
+                reconnect_brain = True
 
         if isinstance(body.get("offline"), dict):
             o = body["offline"]
             if "ollama_model" in o and str(o["ollama_model"]).strip():
                 s.offline.ollama_model = str(o["ollama_model"]).strip()
+            if "ollama_vision_model" in o:
+                s.offline.ollama_vision_model = str(o["ollama_vision_model"]).strip()
             if o.get("stt_backend") in {"auto", "faster_whisper", "sapi5", "none"}:
                 s.offline.stt_backend = o["stt_backend"]
-            if o.get("tts_backend") in {"auto", "sapi5", "none"}:
+            if o.get("tts_backend") in {"auto", "kokoro_onnx", "winrt_warm", "sapi5", "none"}:
                 s.offline.tts_backend = o["tts_backend"]
+            if "kokoro_voice" in o and str(o["kokoro_voice"]).strip():
+                s.offline.kokoro_voice = str(o["kokoro_voice"]).strip()
+            if "stream_sentences" in o:
+                s.offline.stream_sentences = bool(o["stream_sentences"])
 
         if isinstance(body.get("workflows"), dict):
             wf_cfg = body["workflows"]

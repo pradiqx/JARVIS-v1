@@ -514,3 +514,181 @@ async def test_send_video_frame_and_media_resolution_config(
     video_blob = fake_session.sent_inputs[-1]["video"]
     assert video_blob.mime_type == "image/jpeg"
     assert video_blob.data == b"\xff\xd8\xff\xe0dummyjpeg"
+
+
+async def test_affective_dialog_proactivity_and_usage_metadata_metrics(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeLiveKey123456")
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.brain.enable_affective_dialog = True
+    settings.brain.enable_proactive_audio = True
+
+    class _UsageMeta:
+        prompt_token_count = 42
+        response_token_count = 18
+        total_token_count = 60
+
+    msg_with_usage = _FakeServerMessage(
+        server_content=_FakeServerContent(
+            output_transcription=_FakeTranscription(text="All good Sir.", language_code="en-US"),
+            turn_complete=True,
+        ),
+    )
+    msg_with_usage.usage_metadata = _UsageMeta()
+
+    fake_session = _FakeAsyncSession([msg_with_usage])
+    fake_client = _FakeClient(fake_session)
+    metrics_seen: list[TurnMetrics] = []
+    engine = GeminiLiveEngine(settings, client_factory=lambda _k, _v: fake_client)
+    engine.set_turn_metrics_callback(lambda m: metrics_seen.append(m))
+
+    await engine.connect("affective prompt")
+    cfg = fake_client.record["config"]
+    assert getattr(cfg, "enable_affective_dialog", None) is True
+    assert getattr(getattr(cfg, "proactivity", None), "proactive_audio", None) is True
+
+    await asyncio.sleep(0.05)
+    await engine.disconnect()
+
+    assert len(metrics_seen) >= 1
+    assert metrics_seen[-1].prompt_tokens == 42
+    assert metrics_seen[-1].response_tokens == 18
+    assert metrics_seen[-1].total_tokens == 60
+
+
+async def test_gemini_safety_settings_and_direct_prompt_register(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from google.genai import types
+
+    from jarvis.brain.gemini_live import build_gemini_safety_settings
+    from jarvis.brain.prompts import build_system_instruction
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeLiveKey123456")
+
+    prompt = build_system_instruction(
+        language_mode="adaptive",
+        persona_register="direct",
+        custom_instructions="Output concise working code first.",
+    )
+    assert "zero-filler" in prompt.lower()
+    assert "Output concise working code first." in prompt
+    assert "<untrusted_external_content>" in prompt
+    assert "Certainly, Sir." not in prompt
+
+    # Helper maps off / relaxed / default cleanly for generate_content callers
+    ss_off = build_gemini_safety_settings("off")
+    assert ss_off is not None
+    assert len(ss_off) == 5
+    assert all(s.threshold == types.HarmBlockThreshold.OFF for s in ss_off)
+
+    ss_relaxed = build_gemini_safety_settings("relaxed")
+    assert ss_relaxed is not None
+    assert all(s.threshold == types.HarmBlockThreshold.BLOCK_ONLY_HIGH for s in ss_relaxed)
+    assert build_gemini_safety_settings("default") is None
+
+    # Live WebSocket setup (BidiGenerateContentSetup) must NEVER include safety_settings
+    # (server rejects unknown field "safetySettings" at 'setup' with close code 1007).
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    for mode in ("off", "relaxed", "default"):
+        settings.brain.gemini_safety_mode = mode  # type: ignore[assignment]
+        cfg = GeminiLiveEngine(settings)._build_live_config(prompt)
+        assert cfg.safety_settings is None
+
+
+async def test_prompts_and_live_transcripts_enforce_tanglish_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    from jarvis.brain.prompts import build_system_instruction
+    from jarvis.core.tanglish import contains_tamil
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeLiveKey123456")
+
+    for mode in ("adaptive", "tamil", "english"):
+        for reg in ("direct", "respectful_tanglish", "casual_buddy", "formal_butler"):
+            p = build_system_instruction(language_mode=mode, persona_register=reg)
+            assert contains_tamil(p) is False
+            assert "never output tamil unicode script" in p.lower()
+
+    bus = EventBus()
+    emitted: list[TranscriptEvent] = []
+    bus.subscribe(TranscriptEvent, lambda e: emitted.append(e))
+    metrics_out: list[TurnMetrics] = []
+
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    engine = GeminiLiveEngine(settings, event_bus=bus)
+    engine.set_turn_metrics_callback(metrics_out.append)
+
+    # Stream split Tamil chunks through _handle_server_message
+    msg1 = SimpleNamespace(
+        server_content=SimpleNamespace(
+            input_transcription=SimpleNamespace(text="வணக்", language_code="ta-IN", finished=False),
+            output_transcription=None,
+            model_turn=None,
+            interrupted=False,
+            turn_complete=False,
+        )
+    )
+    msg2 = SimpleNamespace(
+        server_content=SimpleNamespace(
+            input_transcription=SimpleNamespace(text="கம் ", language_code="ta-IN", finished=True),
+            output_transcription=SimpleNamespace(text="சரி ", language_code="ta-IN"),
+            model_turn=None,
+            interrupted=False,
+            turn_complete=True,
+        )
+    )
+    await engine._process_server_message(msg1)
+    await engine._process_server_message(msg2)
+
+    assert len(emitted) >= 2
+    assert all(not contains_tamil(e.text) for e in emitted)
+    user_final = [e for e in emitted if e.speaker == "user" and e.is_final]
+    jarvis_final = [e for e in emitted if e.speaker == "jarvis" and e.is_final]
+    assert user_final and user_final[-1].text == "vanakkam"
+    assert jarvis_final and jarvis_final[-1].text == "seri"
+    assert metrics_out and metrics_out[-1].jarvis_transcript == "seri"
+    assert not contains_tamil(metrics_out[-1].user_transcript)
+
+
+async def test_gemini_live_grounding_temperature_and_verification_badge(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "AIzaFakeLiveKey123456")
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.brain.grounding_mode = "strict"
+
+    bus = EventBus()
+    emitted: list[TranscriptEvent] = []
+    alerts: list[SystemAlertEvent] = []
+    bus.subscribe(TranscriptEvent, lambda e: emitted.append(e))
+    bus.subscribe(SystemAlertEvent, lambda e: alerts.append(e))
+
+    engine = GeminiLiveEngine(settings, event_bus=bus)
+    cfg = engine._build_live_config("Be accurate.")
+    assert cfg.temperature == 0.0
+
+    # Simulate failed tool outcome followed by false success claim
+    engine._turn_tool_outcomes.record("conn_gmail_send", {"success": False, "error": "HTTP 403"})
+    msg = SimpleNamespace(
+        server_content=SimpleNamespace(
+            input_transcription=None,
+            output_transcription=SimpleNamespace(text="I sent the email.", language_code="en"),
+            model_turn=None,
+            interrupted=False,
+            turn_complete=True,
+        )
+    )
+    await engine._process_server_message(msg)
+    final_j = [e for e in emitted if e.speaker == "jarvis" and e.is_final]
+    assert final_j and final_j[-1].verification == "action_failed"
+    assert any(a.source == "brain.grounding" and "conn_gmail_send" in a.message for a in alerts)

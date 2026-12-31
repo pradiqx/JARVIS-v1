@@ -10,6 +10,8 @@ from jarvis.config.settings import load_settings
 from jarvis.mcp_client.client_manager import MCPServerRecord
 from jarvis.mcp_client.config import MCPServerConfig
 from jarvis.native_app._collectors import (
+    build_action_tier_groups,
+    classify_tool_category,
     collect_audio_devices,
     format_bytes,
     format_mcp_rows,
@@ -93,7 +95,35 @@ def test_formatters_handle_dict_tool_metadata_and_redaction(
     tool_rows = format_tool_rows([_DummyTool()], policy, query="sample")
     assert len(tool_rows) == 1
     assert tool_rows[0]["effectiveTier"] == "restricted"
+    assert tool_rows[0]["isCustom"] is True
+    assert tool_rows[0]["category"] == classify_tool_category(_DummyTool())
     assert json.loads(tool_rows[0]["schemaJson"])["type"] == "object"
+
+    class _McpTool(BaseTool):
+        name = "mcp_git_status"
+        description = "Check git status"
+        risk_tier = RiskTier.CONFIRM
+        args_schema = EmptyArgs
+
+        async def execute(self, args: EmptyArgs) -> ToolResult:
+            return ToolResult(success=True, data={})
+
+    policy.set_preset_tier_overrides({"mcp_git_status": "safe"})
+    groups, custom_total, summary = build_action_tier_groups(
+        [_DummyTool(), _McpTool()], policy, tier_filter="custom"
+    )
+    assert custom_total == 1
+    assert "1 T1" in summary and "1 T3" in summary and "1 custom" in summary
+    assert len(groups) == 1
+    assert groups[0]["tools"][0]["name"] == "sample_tool"
+
+    groups_t1, _, _ = build_action_tier_groups(
+        [_DummyTool(), _McpTool()], policy, query="git", tier_filter="safe"
+    )
+    assert len(groups_t1) == 1
+    assert groups_t1[0]["category"] == "MCP Servers"
+    assert groups_t1[0]["tools"][0]["presetTier"] == "safe"
+    assert groups_t1[0]["tools"][0]["isCustom"] is False
 
     # Log tailing redacts secret tokens
     logs_dir = settings.logs_path
@@ -119,3 +149,37 @@ def test_formatters_handle_dict_tool_metadata_and_redaction(
     inputs, outputs, in_lbl, out_lbl = collect_audio_devices(settings)
     assert inputs == [] and outputs == []
     assert "System Default" in in_lbl and "System Default" in out_lbl
+
+    # Audio collector filters raw WDM-KS driver endpoints and labels saved broken pins
+    from jarvis.audio.devices import AudioDeviceInfo
+
+    settings.audio.input_device = 16
+    monkeypatch.setattr(
+        "jarvis.native_app._collectors.list_audio_devices",
+        lambda: [
+            AudioDeviceInfo(
+                index=1,
+                name="Microphone Array (Intel Smart)",
+                hostapi="Windows WASAPI",
+                max_input_channels=2,
+                max_output_channels=0,
+                default_samplerate=48000,
+                is_default_input=True,
+                is_default_output=False,
+            ),
+            AudioDeviceInfo(
+                index=16,
+                name=r"Input (@System32\drivers\btha2dp.sys,#1;(OnePlus Nord Buds 4 Pro))",
+                hostapi="Windows WDM-KS",
+                max_input_channels=2,
+                max_output_channels=0,
+                default_samplerate=48000,
+                is_default_input=False,
+                is_default_output=False,
+            ),
+        ],
+    )
+    inputs, outputs, in_lbl, out_lbl = collect_audio_devices(settings)
+    assert [d["deviceId"] for d in inputs] == [1]
+    assert outputs == []
+    assert "saved #16 unavailable" in in_lbl

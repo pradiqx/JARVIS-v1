@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from PySide6 import QtCore, QtWidgets
 
+from jarvis.config.settings import save_user_settings
+from jarvis.connectors.telegram_gateway import save_telegram_bot_token
 from jarvis.native_app._collectors import format_bytes, format_email_rows
 
 if TYPE_CHECKING:
@@ -38,6 +40,77 @@ class _BridgeWorkspaceMixin:
             self._workspace_summary_text = "Google Workspace is not connected yet."
         self.workspaceChanged.emit()
         self.loadProductivity()
+        self._apply_telegram_status(mgr.telegram_gateway.get_status())
+
+    def _apply_telegram_status(self: Any, st: dict[str, Any]) -> None:
+        self._telegram_enabled = bool(st.get("enabled", False))
+        self._telegram_running = bool(st.get("running", False))
+        self._telegram_has_token = bool(st.get("has_token", False))
+        self._telegram_bot_username = str(st.get("bot_username") or "")
+        self._telegram_paired_count = int(st.get("paired_count", 0))
+        self._telegram_pairing_code = str(st.get("pairing_code") or "")
+        self._telegram_forward_alerts = bool(st.get("forward_alerts", True))
+        self._telegram_forward_confirmations = bool(st.get("forward_confirmations", True))
+        self._telegram_forward_replies = bool(st.get("forward_assistant_replies", True))
+        self.workspaceChanged.emit()
+
+    @QtCore.Slot()
+    def refreshTelegramStatus(self: Any) -> None:
+        mgr = self._manager
+        if mgr is None:
+            return
+        self._apply_telegram_status(mgr.telegram_gateway.get_status())
+
+    @QtCore.Slot(str, bool, bool, bool, bool)
+    def saveTelegramConfig(
+        self: Any,
+        bot_token: str,
+        enabled: bool,
+        forward_alerts: bool,
+        forward_confirmations: bool,
+        forward_replies: bool,
+    ) -> None:
+        async def _op(mgr: SessionManager) -> dict[str, Any]:
+            clean_tok = bot_token.strip()
+            if clean_tok:
+                save_telegram_bot_token(mgr.settings, clean_tok)
+            tg = mgr.settings.telegram
+            tg.enabled = bool(enabled)
+            tg.forward_alerts = bool(forward_alerts)
+            tg.forward_confirmations = bool(forward_confirmations)
+            tg.forward_assistant_replies = bool(forward_replies)
+            save_user_settings(mgr.settings)
+            await mgr.telegram_gateway.reload()
+            return mgr.telegram_gateway.get_status()
+
+        def _ok(st: dict[str, Any]) -> None:
+            self._apply_telegram_status(st)
+            self._set_banner("Telegram gateway settings saved.", "success")
+
+        self._run_bg(_op, on_success=_ok, error_prefix="Telegram update failed")
+
+    @QtCore.Slot()
+    def startTelegramPairing(self: Any) -> None:
+        mgr = self._manager
+        if mgr is None:
+            return
+        mgr.telegram_gateway.generate_pairing_code()
+        st = mgr.telegram_gateway.get_status()
+        self._apply_telegram_status(st)
+        code = str(st.get("pairing_code") or "")
+        self._set_banner(
+            f"Pairing code {code} ready (send `/pair {code}` in Telegram).",
+            "info",
+        )
+
+    @QtCore.Slot()
+    def unpairTelegramAll(self: Any) -> None:
+        mgr = self._manager
+        if mgr is None:
+            return
+        cleared = mgr.telegram_gateway.unpair_all()
+        self._apply_telegram_status(mgr.telegram_gateway.get_status())
+        self._set_banner(f"Removed {cleared} paired Telegram device(s).", "info")
 
     @QtCore.Slot(str, str)
     def saveGmailAppPassword(self: Any, email_addr: str, app_password: str) -> None:
@@ -116,12 +189,15 @@ class _BridgeWorkspaceMixin:
     @QtCore.Slot(str, str)
     def loadGmailInbox(self: Any, label: str, query: str) -> None:
         lbl = label.strip().upper() or "INBOX"
+        q = query.strip()
+        self._last_mail_label = lbl
+        self._last_mail_query = q
 
         async def _op(mgr: SessionManager) -> dict[str, Any]:
             return await self._run_tool_on_loop(
                 mgr,
                 "conn_gmail_list",
-                {"label": lbl, "query": query.strip(), "max_results": 20},
+                {"label": lbl, "query": q, "max_results": 20},
             )
 
         def _ok(res: dict[str, Any]) -> None:
@@ -227,8 +303,18 @@ class _BridgeWorkspaceMixin:
 
         def _ok(res: dict[str, Any]) -> None:
             if res.get("success", False):
+                if mid == self._selected_email_id:
+                    if action == "mark_read":
+                        self._selected_email_unread = False
+                    elif action == "mark_unread":
+                        self._selected_email_unread = True
+                    elif action == "star":
+                        self._selected_email_starred = True
+                    elif action == "unstar":
+                        self._selected_email_starred = False
+                    self.workspaceChanged.emit()
                 self._set_banner(f"Updated email ({action.replace('_', ' ')}).", "success")
-                self.loadGmailInbox("INBOX", "")
+                self.loadGmailInbox(self._last_mail_label, self._last_mail_query)
             else:
                 self._set_banner(str(res.get("error") or "Email update cancelled."), "warn")
 
@@ -266,6 +352,8 @@ class _BridgeWorkspaceMixin:
             if res.get("success", False):
                 msg = "Saved draft to Gmail." if mode == "draft" else "Email sent cleanly."
                 self._set_banner(msg, "success")
+                if mode != "draft":
+                    self.formCleared.emit("compose_email")
                 self.loadGmailDrafts()
             else:
                 self._set_banner(str(res.get("error") or "Action cancelled."), "warn")
@@ -541,6 +629,7 @@ class _BridgeWorkspaceMixin:
 
         def _ok(res: dict[str, Any]) -> None:
             if res.get("success", False):
+                self.formCleared.emit("reminder_form")
                 self.loadProductivity()
                 self._set_banner(f"Added {kind}: {clean_title}.", "success")
             else:
@@ -553,16 +642,36 @@ class _BridgeWorkspaceMixin:
         mgr = self._manager
         if mgr is None:
             return
-        mgr.productivity_store.update_alert_status(new_status="cancelled", alert_id=int(alert_id))
+        aid = int(alert_id)
+        prev_status = "pending"
+        for a in mgr.productivity_store.list_alerts(statuses=("pending", "fired", "cancelled")):
+            if int(a.id) == aid:
+                prev_status = str(a.status)
+                break
+        mgr.productivity_store.update_alert_status(new_status="cancelled", alert_id=aid)
         self.loadProductivity()
+
+        def _undo() -> None:
+            if self._manager is not None:
+                self._manager.productivity_store.update_alert_status(
+                    new_status=prev_status, alert_id=aid
+                )
+                self.loadProductivity()
+                self._set_banner("Restored alert.", "success")
+
+        self._register_undo_toast("Alert dismissed.", _undo)
 
     @QtCore.Slot(str, str)
     def addNoteOrTask(self: Any, kind: str, content: str) -> None:
         mgr = self._manager
-        if mgr is None or not content.strip():
+        clean = content.strip()
+        if mgr is None or not clean:
+            if mgr is None:
+                self._set_banner("Assistant backend is not connected.", "warn")
             return
         k = "task" if kind == "task" else "note"
-        mgr.productivity_store.add_note_task(kind=k, content=content.strip())
+        mgr.productivity_store.add_note_task(kind=k, content=clean)
+        self.formCleared.emit("note_input")
         self.loadProductivity()
 
     @QtCore.Slot(int)
@@ -578,5 +687,24 @@ class _BridgeWorkspaceMixin:
         mgr = self._manager
         if mgr is None:
             return
-        mgr.productivity_store.delete_note_task(int(item_id))
+        target_id = int(item_id)
+        snapshot_kind = "note"
+        snapshot_content = ""
+        for item in mgr.productivity_store.list_notes_tasks(include_completed=True):
+            if int(item.id) == target_id:
+                snapshot_kind = str(item.kind)
+                snapshot_content = str(item.content)
+                break
+        mgr.productivity_store.delete_note_task(target_id)
         self.loadProductivity()
+
+        if snapshot_content:
+            def _undo() -> None:
+                if self._manager is not None:
+                    self._manager.productivity_store.add_note_task(
+                        kind=snapshot_kind, content=snapshot_content
+                    )
+                    self.loadProductivity()
+                    self._set_banner("Restored note/task.", "success")
+
+            self._register_undo_toast(f"Deleted {snapshot_kind}.", _undo)

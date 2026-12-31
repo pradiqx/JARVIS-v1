@@ -18,6 +18,12 @@ from urllib.parse import parse_qs, urlencode, urlparse
 import httpx
 import structlog
 
+from jarvis.core.errors import (
+    RETRY_BACKOFF_SECONDS,
+    RETRYABLE_HTTP_STATUSES,
+    classify_error,
+    parse_retry_after,
+)
 from jarvis.mcp_client.config import load_env_lookup
 from jarvis.security.dpapi_secrets import DPAPISecretStore
 
@@ -260,6 +266,65 @@ class GoogleOAuthManager:
             with contextlib.suppress(Exception):
                 await server.wait_closed()
 
+    async def _post_token_with_retry(self, form: dict[str, str], *, op: str) -> dict[str, Any]:
+        """POST to Google OAuth token endpoint with transient retries and clear error messages."""
+        last_exc: BaseException | None = None
+        resp: httpx.Response | None = None
+        for attempt in range(len(RETRY_BACKOFF_SECONDS) + 1):
+            try:
+                async with self._http_client_factory() as client:
+                    resp = await client.post(GOOGLE_TOKEN_URL, data=form)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+                last_exc = exc
+                if attempt < len(RETRY_BACKOFF_SECONDS):
+                    await asyncio.sleep(RETRY_BACKOFF_SECONDS[attempt])
+                    continue
+                classified = classify_error(exc, service="Google OAuth")
+                raise RuntimeError(classified.format_with_hint()) from exc
+
+            if resp.status_code in RETRYABLE_HTTP_STATUSES and attempt < len(RETRY_BACKOFF_SECONDS):
+                delay = (
+                    parse_retry_after(resp.headers.get("Retry-After"))
+                    or RETRY_BACKOFF_SECONDS[attempt]
+                )
+                logger.warning(
+                    "google_oauth_transient_retry",
+                    operation=op,
+                    status_code=resp.status_code,
+                    attempt=attempt + 1,
+                    delay_s=delay,
+                )
+                await asyncio.sleep(delay)
+                continue
+            break
+
+        if resp is None:
+            classified = classify_error(last_exc or "No OAuth response", service="Google OAuth")
+            raise RuntimeError(classified.format_with_hint())
+
+        if resp.status_code >= 400:
+            payload: Any = None
+            with contextlib.suppress(Exception):
+                payload = resp.json()
+            err_code = str(payload.get("error") or "") if isinstance(payload, dict) else ""
+            err_desc = (
+                str(payload.get("error_description") or "") if isinstance(payload, dict) else ""
+            )
+            detail = f"{err_code}: {err_desc}".strip(": ") or f"HTTP {resp.status_code}"
+            classified = classify_error(
+                f"Google OAuth {op} failed ({detail}).",
+                status_code=resp.status_code,
+                retry_after_header=resp.headers.get("Retry-After"),
+                service="Google OAuth",
+                error_payload=payload,
+            )
+            if classified.kind in {"auth", "permission"}:
+                raise PermissionError(classified.format_with_hint())
+            raise RuntimeError(classified.format_with_hint())
+
+        data = resp.json()
+        return data if isinstance(data, dict) else {}
+
     async def exchange_code(
         self,
         *,
@@ -280,10 +345,7 @@ class GoogleOAuthManager:
         if client_secret:
             form["client_secret"] = client_secret
 
-        async with self._http_client_factory() as client:
-            resp = await client.post(GOOGLE_TOKEN_URL, data=form)
-            resp.raise_for_status()
-            data = resp.json()
+        data = await self._post_token_with_retry(form, op="token exchange")
 
         access_token = str(data.get("access_token") or "").strip()
         if not access_token:
@@ -324,10 +386,7 @@ class GoogleOAuthManager:
         if client_secret:
             form["client_secret"] = client_secret
 
-        async with self._http_client_factory() as client:
-            resp = await client.post(GOOGLE_TOKEN_URL, data=form)
-            resp.raise_for_status()
-            data = resp.json()
+        data = await self._post_token_with_retry(form, op="token refresh")
 
         access_token = str(data.get("access_token") or "").strip()
         if not access_token:

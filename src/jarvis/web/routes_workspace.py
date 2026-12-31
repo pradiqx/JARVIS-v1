@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -10,6 +11,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
+from jarvis.config.settings import save_user_settings
+from jarvis.connectors.telegram_gateway import save_telegram_bot_token
 from jarvis.tools.base import ToolCallPayload
 
 if TYPE_CHECKING:
@@ -267,6 +270,39 @@ def build_workspace_routes(panel: WebControlServer) -> list[Route]:
             )
         )
 
+    async def telegram_status(_request: Request) -> Response:
+        return JSONResponse(mgr.telegram_gateway.get_status())
+
+    async def telegram_config(request: Request) -> Response:
+        body = await _json_body(request)
+        if "bot_token" in body:
+            await asyncio.to_thread(
+                save_telegram_bot_token,
+                mgr.settings,
+                str(body.get("bot_token") or ""),
+            )
+        tg = mgr.settings.telegram
+        if "enabled" in body:
+            tg.enabled = bool(body["enabled"])
+        if "forward_alerts" in body:
+            tg.forward_alerts = bool(body["forward_alerts"])
+        if "forward_confirmations" in body:
+            tg.forward_confirmations = bool(body["forward_confirmations"])
+        if "forward_assistant_replies" in body:
+            tg.forward_assistant_replies = bool(body["forward_assistant_replies"])
+        if body.get("unpair_all"):
+            mgr.telegram_gateway.unpair_all()
+        else:
+            save_user_settings(mgr.settings)
+        await mgr.telegram_gateway.reload()
+        return JSONResponse(mgr.telegram_gateway.get_status())
+
+    async def telegram_pair(_request: Request) -> Response:
+        pairing = mgr.telegram_gateway.generate_pairing_code()
+        status = mgr.telegram_gateway.get_status()
+        status.update(pairing)
+        return JSONResponse(status)
+
     return [
         Route("/api/workspace/status", workspace_status, methods=["GET"]),
         Route("/api/workspace/gmail/messages", list_gmail_messages, methods=["GET"]),
@@ -279,4 +315,7 @@ def build_workspace_routes(panel: WebControlServer) -> list[Route]:
         Route("/api/workspace/calendar", workspace_calendar, methods=["GET", "POST"]),
         Route("/api/workspace/drive", workspace_drive, methods=["GET", "POST"]),
         Route("/api/workspace/contacts_tasks", workspace_contacts_tasks, methods=["GET", "POST"]),
+        Route("/api/workspace/telegram/status", telegram_status, methods=["GET"]),
+        Route("/api/workspace/telegram/config", telegram_config, methods=["POST"]),
+        Route("/api/workspace/telegram/pair", telegram_pair, methods=["POST"]),
     ]

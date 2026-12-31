@@ -37,6 +37,7 @@ async def test_session_manager_web_server_ws_tool_playground_confirmation_and_pa
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     settings.memory.enable_embeddings = False
+    settings.web.safety_preset = "balanced"
     settings.web.port = 18870
 
     bus = EventBus()

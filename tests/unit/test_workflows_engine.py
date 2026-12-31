@@ -318,3 +318,137 @@ async def test_workflow_engine_tier2_unattended_quiet_hours_and_scheduler(
         assert len(engine.list_workflows()) == 3
     finally:
         await engine.stop()
+
+
+class _FlakyTool(BaseTool):
+    name = "flaky_tool"
+    description = "Fails transiently then succeeds."
+    risk_tier = RiskTier.SAFE
+    args_schema = EmptyArgs
+
+    def __init__(self, errors_before_ok: list[str]) -> None:
+        self._errors = list(errors_before_ok)
+        self.calls = 0
+
+    async def execute(self, args: EmptyArgs) -> ToolResult:
+        self.calls += 1
+        if self._errors:
+            return ToolResult(success=False, error=self._errors.pop(0))
+        return ToolResult(success=True, data={"recovered": True})
+
+
+@pytest.mark.asyncio
+async def test_voice_phrase_matching_retries_alerts_and_templates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.core.events import SystemAlertEvent
+    from jarvis.workflows.templates import build_workflow_from_template
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.workflows.auto_start_scheduler = False
+
+    bus = EventBus()
+    reg = ToolRegistry()
+    flaky_ok = _FlakyTool(["HTTP 503 temporarily unavailable", "Request timed out"])
+    reg.register(flaky_ok)
+    reg.register(_SafePingTool())
+
+    alerts: list[SystemAlertEvent] = []
+    bus.subscribe(SystemAlertEvent, lambda e: alerts.append(e))
+
+    engine = WorkflowEngine(
+        settings=settings,
+        registry=reg,
+        policy_engine=SecurityPolicyEngine(settings.security),
+        confirmation_broker=ConfirmationBroker(event_bus=bus, timeout_seconds=5),
+        audit_logger=AuditLogger(settings.db_path),
+        event_bus=bus,
+    )
+    await engine.start()
+    try:
+        # 1. Verify morning_briefing bugfix & all 5 new voice templates
+        mb = build_workflow_from_template("morning_briefing", settings)
+        assert any(s.tool_name == "conn_gcal_list_events" for s in mb.steps)
+        assert all(s.tool_name != "conn_gcal_events" for s in mb.steps)
+
+        for tid in (
+            "voice_morning_briefing",
+            "voice_meeting_prep",
+            "voice_focus_mode",
+            "voice_eod_wrapup",
+            "voice_inbox_triage",
+        ):
+            tpl_wf = build_workflow_from_template(tid, settings)
+            assert tpl_wf.trigger.type == "voice_phrase"
+            assert tpl_wf.allow_unattended_tier2 is False
+            assert len(tpl_wf.trigger.voice_phrases) >= 2
+
+        # 2. Longest phrase wins + Tamil script matches Tanglish voice phrase
+        wf_short = WorkflowDefinition(
+            id="wf_short",
+            name="Short Inbox",
+            enabled=True,
+            cooldown_seconds=0,
+            trigger=WorkflowTriggerSpec(type="voice_phrase", voice_phrases=["inbox"]),
+            steps=[WorkflowStepSpec(id="p", kind="tool", tool_name="safe_ping")],
+        )
+        wf_long = WorkflowDefinition(
+            id="wf_long",
+            name="Morning Inbox",
+            enabled=True,
+            cooldown_seconds=0,
+            trigger=WorkflowTriggerSpec(
+                type="voice_phrase", voice_phrases=["morning inbox", "வணக்கம் update"]
+            ),
+            steps=[
+                WorkflowStepSpec(
+                    id="f",
+                    kind="tool",
+                    tool_name="flaky_tool",
+                    max_retries=2,
+                    retry_backoff_seconds=0.0,
+                )
+            ],
+        )
+        await engine.add_or_update_workflow(wf_short)
+        await engine.add_or_update_workflow(wf_long)
+
+        assert engine.match_voice_phrase("Check morning inbox now") == wf_long
+        assert engine.match_voice_phrase("வணக்கம் update please") == wf_long
+
+        # 3. Transient errors retry 2x and succeed
+        rec_ok = await engine.trigger_by_voice("morning inbox")
+        assert rec_ok is not None and rec_ok.status == "succeeded"
+        assert flaky_ok.calls == 3
+
+        # 4. Non-retryable auth error fails immediately without retrying and emits error alert
+        auth_tool = _FlakyTool(["invalid_grant: token expired", "should_not_retry"])
+        auth_tool.name = "auth_fail_tool"
+        reg.register(auth_tool)
+        wf_auth = WorkflowDefinition(
+            id="wf_auth",
+            name="Auth Fail",
+            enabled=True,
+            cooldown_seconds=0,
+            trigger=WorkflowTriggerSpec(
+                type="voice_phrase", voice_phrases=["auth test"], match_mode="exact"
+            ),
+            steps=[
+                WorkflowStepSpec(
+                    id="a",
+                    kind="tool",
+                    tool_name="auth_fail_tool",
+                    max_retries=2,
+                    retry_backoff_seconds=0.0,
+                )
+            ],
+        )
+        await engine.add_or_update_workflow(wf_auth)
+        assert engine.match_voice_phrase("please run auth test") is None
+        rec_fail = await engine.trigger_by_voice("auth test")
+        assert rec_fail is not None and rec_fail.status == "failed"
+        assert auth_tool.calls == 1
+        assert any(a.level == "error" and "Reconnect" in a.message for a in alerts)
+    finally:
+        await engine.stop()

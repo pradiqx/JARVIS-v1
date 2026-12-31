@@ -37,6 +37,16 @@ ApplicationWindow {
         sequences: ["Ctrl+K"]
         onActivated: commandPalette.visible ? commandPalette.closePalette() : commandPalette.openPalette()
     }
+    Shortcut {
+        sequence: "F1"
+        onActivated: { if (jarvisBridge) jarvisBridge.toggleGuidePanel() }
+    }
+    Shortcut {
+        sequence: "Ctrl+F"
+        onActivated: {
+            if (jarvisBridge) jarvisBridge.setGuideOpen(true)
+        }
+    }
     Shortcut { sequence: "Ctrl+1"; onActivated: { if (jarvisBridge) jarvisBridge.setActiveTab(0) } }
     Shortcut { sequence: "Ctrl+2"; onActivated: { if (jarvisBridge) jarvisBridge.setActiveTab(1) } }
     Shortcut { sequence: "Ctrl+3"; onActivated: { if (jarvisBridge) jarvisBridge.setActiveTab(2) } }
@@ -48,10 +58,32 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+M"; onActivated: { if (jarvisBridge) jarvisBridge.toggleMute() } }
     Shortcut { sequence: "Ctrl+Shift+D"; onActivated: { if (jarvisBridge) jarvisBridge.toggleDarkMode() } }
 
+    function confirmUiAction(title, body, label, isDanger, callback) {
+        uiConfirm.ask(title, body, label, isDanger, callback)
+    }
+
     Connections {
         target: jarvisBridge ? jarvisBridge : null
         function onToolJumpRequested(toolName) {
             extensionsTab.selectToolByName(toolName)
+        }
+        function onOnboardingWizardRequested() {
+            onboardingWizard.openWizard()
+        }
+        function onSecuritySubTabRequested(subIdx) {
+            securityTab.subTab = subIdx
+        }
+        function onFeatureJumpRequested(tabIdx, subIdx, target) {
+            if (target === "palette") {
+                commandPalette.openPalette()
+                return
+            }
+            if (tabIdx === 1) audioTab.subTab = subIdx
+            else if (tabIdx === 2) pcTab.subTab = subIdx
+            else if (tabIdx === 3) workspaceTab.subTab = subIdx
+            else if (tabIdx === 4) extensionsTab.subTab = subIdx
+            else if (tabIdx === 5) securityTab.subTab = subIdx
+            else if (tabIdx === 6) schedulesTab.subTab = subIdx
         }
     }
 
@@ -144,8 +176,14 @@ ApplicationWindow {
                             implicitHeight: root.navCollapsed ? 44 : 50
                             radius: Tokens.radiusMd
                             color: selected ? Tokens.accentSoft : (navArea.containsMouse ? Tokens.bgMuted : "transparent")
-                            border.width: selected ? 1 : 0
-                            border.color: selected ? Tokens.accentBorder : "transparent"
+                            border.width: activeFocus ? 2 : (selected ? 1 : 0)
+                            border.color: activeFocus ? Tokens.borderFocus : (selected ? Tokens.accentBorder : "transparent")
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.PageTab
+                            Accessible.name: modelData.title
+
+                            Keys.onSpacePressed: { if (jarvisBridge) jarvisBridge.setActiveTab(index) }
+                            Keys.onReturnPressed: { if (jarvisBridge) jarvisBridge.setActiveTab(index) }
 
                             Behavior on color { ColorAnimation { duration: Tokens.animFast } }
 
@@ -317,12 +355,12 @@ ApplicationWindow {
                     currentIndex: jarvisBridge ? jarvisBridge.activeTab : 0
 
                     HomeCommandTab { Layout.fillWidth: true; Layout.fillHeight: true }
-                    AudioVoiceTab { Layout.fillWidth: true; Layout.fillHeight: true }
-                    PcBrowserTab { Layout.fillWidth: true; Layout.fillHeight: true }
-                    WorkspaceTab { Layout.fillWidth: true; Layout.fillHeight: true }
+                    AudioVoiceTab { id: audioTab; Layout.fillWidth: true; Layout.fillHeight: true }
+                    PcBrowserTab { id: pcTab; Layout.fillWidth: true; Layout.fillHeight: true }
+                    WorkspaceTab { id: workspaceTab; Layout.fillWidth: true; Layout.fillHeight: true }
                     ExtensionsToolsTab { id: extensionsTab; Layout.fillWidth: true; Layout.fillHeight: true }
-                    SecurityMemoryTab { Layout.fillWidth: true; Layout.fillHeight: true }
-                    SchedulesHealthTab { Layout.fillWidth: true; Layout.fillHeight: true }
+                    SecurityMemoryTab { id: securityTab; Layout.fillWidth: true; Layout.fillHeight: true }
+                    SchedulesHealthTab { id: schedulesTab; Layout.fillWidth: true; Layout.fillHeight: true }
                 }
             }
 
@@ -331,10 +369,16 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 visible: jarvisBridge ? jarvisBridge.conversationOpen : false
             }
+
+            // Context-Aware Hybrid AI Feature Guide Drawer (F1 / '?')
+            FeatureGuideDrawer {
+                Layout.fillHeight: true
+                visible: jarvisBridge ? jarvisBridge.guideOpen : false
+            }
         }
     }
 
-    // Floating Non-Blocking Toast Stack
+    // Floating Non-Blocking Toast Stack (sticky errors + Undo actions)
     StudioToastStack {}
 
     // Global Ctrl+K Command Palette
@@ -342,6 +386,19 @@ ApplicationWindow {
         id: commandPalette
     }
 
+    // Reusable UI confirmation modal for irreversible/bulk UI clicks
+    UiConfirmDialog {
+        id: uiConfirm
+    }
+
     // Norman Error-Prevention Confirmation Overlay
     ConfirmationDialog {}
+
+    // Floating Always-On-Top Mini-Orb Pill (hidden until toggled)
+    MiniOrbWindow {}
+
+    // Guided 4-Step Setup Wizard Modal
+    OnboardingWizardModal {
+        id: onboardingWizard
+    }
 }

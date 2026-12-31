@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import shutil
+import socket
 import subprocess
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -54,6 +55,22 @@ _KEY_DEFINITIONS: dict[str, tuple[str, str, int]] = {
 _BLOCKED_SCHEMES = {"file", "javascript", "data", "vbscript", "chrome", "edge", "about"}
 
 
+def _is_tcp_port_open(host: str, port: int, timeout: float = 0.25) -> bool:
+    """Return True if a TCP listener is already accepting connections on host:port."""
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _pick_free_local_port(host: str = "127.0.0.1") -> int:
+    """Allocate an available loopback TCP port."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind((host, 0))
+        return int(sock.getsockname()[1])
+
+
 def is_playwright_available() -> bool:
     """Return True if optional playwright package is installed in the environment."""
     return importlib.util.find_spec("playwright") is not None
@@ -94,6 +111,22 @@ class BrowserTab:
 
 class BrowserBackend(Protocol):
     """Injectable browser automation backend interface for CDP / Playwright / mocks."""
+
+    async def peek_tabs(self) -> list[dict[str, Any]]:
+        """Return open tabs if CDP is already reachable, without launching a browser."""
+        async with self._lock:
+            version = await self._cdp.get_version()
+            if version is None:
+                return []
+            try:
+                tabs = await self._cdp.list_targets()
+            except Exception:
+                return []
+            if tabs and self._active_target_id is None:
+                self._active_target_id = tabs[0].target_id
+            return [
+                {**tab.to_dict(), "active": tab.target_id == self._active_target_id} for tab in tabs
+            ]
 
     async def list_tabs(self) -> list[dict[str, Any]]: ...
 
@@ -163,6 +196,17 @@ class CDPSessionClient:
         self._msg_seq = 0
 
     @property
+    def host(self) -> str:
+        return self._host
+
+    @property
+    def port(self) -> int:
+        return self._port
+
+    def set_port(self, port: int) -> None:
+        self._port = int(port)
+
+    @property
     def base_url(self) -> str:
         return f"http://{self._host}:{self._port}"
 
@@ -170,7 +214,10 @@ class CDPSessionClient:
         """Probe CDP /json/version endpoint; returns metadata dict or None if closed."""
         try:
             async with self._http_client_factory() as client:
-                resp = await client.get(f"{self.base_url}/json/version")
+                resp = await client.get(
+                    f"{self.base_url}/json/version",
+                    timeout=min(self._timeout, 2.0),
+                )
                 if resp.status_code != 200:
                     return None
                 data = resp.json()
@@ -533,6 +580,7 @@ class BrowserSessionManager:
         return {
             "enabled": self._config.enabled,
             "cdp_port": self._config.cdp_port,
+            "active_cdp_port": self._cdp.port,
             "headless": self._config.headless,
             "allow_local_urls": self._config.allow_local_urls,
             "profile_dir": str(self.profile_dir),
@@ -556,16 +604,34 @@ class BrowserSessionManager:
                     return
                 await asyncio.sleep(0.15)
 
+        host = self._cdp.host
+        if self._cdp.port != self._config.cdp_port:
+            self._cdp.set_port(self._config.cdp_port)
+            if await self._cdp.get_version() is not None:
+                return
+
         exe = self._executable_finder(self._config.preferred_browser)
         if exe is None:
             raise RuntimeError(
                 "Could not locate Google Chrome or Microsoft Edge for CDP automation."
             )
+        launch_port = self._cdp.port
+        if await asyncio.to_thread(_is_tcp_port_open, host, launch_port):
+            fallback_port = await asyncio.to_thread(_pick_free_local_port, host)
+            logger.info(
+                "cdp_port_in_use_selecting_fallback",
+                configured_port=self._config.cdp_port,
+                occupied_port=launch_port,
+                fallback_port=fallback_port,
+            )
+            launch_port = fallback_port
+            self._cdp.set_port(launch_port)
+
         self._last_executable = exe
         self.profile_dir.mkdir(parents=True, exist_ok=True)
         cmd = [
             str(exe),
-            f"--remote-debugging-port={self._config.cdp_port}",
+            f"--remote-debugging-port={launch_port}",
             f"--user-data-dir={self.profile_dir}",
             "--no-first-run",
             "--no-default-browser-check",
@@ -576,7 +642,7 @@ class BrowserSessionManager:
             cmd.extend(["--headless=new", "--disable-gpu"])
         cmd.append("about:blank")
 
-        logger.info("launching_cdp_browser", executable=str(exe), port=self._config.cdp_port)
+        logger.info("launching_cdp_browser", executable=str(exe), port=launch_port)
         self._process = self._process_launcher(cmd)
 
         for _ in range(65):
@@ -585,8 +651,12 @@ class BrowserSessionManager:
             if self._process.poll() is not None:
                 break
             await asyncio.sleep(0.15)
+        exit_code = self._process.poll()
+        if launch_port != self._config.cdp_port:
+            self._cdp.set_port(self._config.cdp_port)
+        suffix = f" (process exited with code {exit_code})" if exit_code is not None else ""
         raise RuntimeError(
-            f"Browser started from '{exe}' did not expose CDP on 127.0.0.1:{self._config.cdp_port}."
+            f"Browser started from '{exe}' did not expose CDP on {host}:{launch_port}{suffix}."
         )
 
     async def _resolve_target(self, target_id: str | None = None) -> BrowserTab:
@@ -608,6 +678,22 @@ class BrowserSessionManager:
 
         self._active_target_id = tabs[0].target_id
         return tabs[0]
+
+    async def peek_tabs(self) -> list[dict[str, Any]]:
+        """Return open tabs if CDP is already reachable, without launching a browser."""
+        async with self._lock:
+            version = await self._cdp.get_version()
+            if version is None:
+                return []
+            try:
+                tabs = await self._cdp.list_targets()
+            except Exception:
+                return []
+            if tabs and self._active_target_id is None:
+                self._active_target_id = tabs[0].target_id
+            return [
+                {**tab.to_dict(), "active": tab.target_id == self._active_target_id} for tab in tabs
+            ]
 
     async def list_tabs(self) -> list[dict[str, Any]]:
         async with self._lock:
@@ -989,6 +1075,7 @@ class BrowserSessionManager:
             if proc.poll() is None:
                 with contextlib.suppress(Exception):
                     proc.kill()
+        self._cdp.set_port(self._config.cdp_port)
 
 
 # ---------------------------------------------------------------------------

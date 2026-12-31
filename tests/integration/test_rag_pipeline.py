@@ -132,6 +132,7 @@ async def test_session_manager_rag_tools_tier2_search_and_auto_inject(
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     settings.memory.enable_embeddings = False
+    settings.web.safety_preset = "balanced"
     settings.rag.auto_inject_context = True
 
     doc = tmp_path / "roadmap.md"
@@ -152,7 +153,7 @@ async def test_session_manager_rag_tools_tier2_search_and_auto_inject(
         text_only=True,
     )
 
-    assert len(mgr.tool_registry.list_tools()) == 51
+    assert len(mgr.tool_registry.list_tools()) == 52
     assert mgr.tool_registry.get("rag_search") is not None
     assert mgr.tool_registry.get("manage_documents") is not None
 

@@ -31,6 +31,7 @@ class ManageWorkflowsArgs(BaseModel):
         "install_template",
         "create_cron",
         "create_event",
+        "create_voice",
         "toggle",
         "run_now",
         "delete",
@@ -48,7 +49,9 @@ class ManageWorkflowsArgs(BaseModel):
         default=None,
         description=(
             "Starter template ID (`morning_briefing`, `low_battery_saver`, "
-            "`downloads_organizer_alert`, `clipboard_url_summary`, `pomodoro_focus_break`)."
+            "`downloads_organizer_alert`, `clipboard_url_summary`, `pomodoro_focus_break`, "
+            "`docs_auto_reindex`, `voice_morning_briefing`, `voice_meeting_prep`, "
+            "`voice_focus_mode`, `voice_eod_wrapup`, `voice_inbox_triage`)."
         ),
     )
     cron_expr: str | None = Field(
@@ -70,6 +73,14 @@ class ManageWorkflowsArgs(BaseModel):
     watch_path: str | None = Field(default=None, description="PathGuard folder for file triggers.")
     window_pattern: str | None = Field(
         default=None, description="App/window substring for focus trigger."
+    )
+    voice_phrases: list[str] | None = Field(
+        default=None,
+        description="Trigger phrases (English or Tanglish) for action='create_voice'.",
+    )
+    match_mode: Literal["contains", "exact", "starts_with"] = Field(
+        default="contains",
+        description="Phrase match mode for action='create_voice'.",
     )
     enabled: bool = Field(default=True, description="Enable/disable state for toggle or creation.")
     allow_unattended_tier2: bool = Field(
@@ -142,6 +153,11 @@ class ManageWorkflowsTool(BaseTool):
                 return "Provide 'name' for action='create_event'."
             if args.event_kind is None:
                 return "Provide 'event_kind' for action='create_event'."
+        if args.action == "create_voice":
+            if not (args.name and args.name.strip()):
+                return "Provide 'name' for action='create_voice'."
+            if not args.voice_phrases:
+                return "Provide 'voice_phrases' for action='create_voice'."
         return None
 
     async def execute(self, args: ManageWorkflowsArgs) -> ToolResult:
@@ -208,7 +224,7 @@ class ManageWorkflowsTool(BaseTool):
                     },
                 )
 
-            if args.action in {"create_cron", "create_event"}:
+            if args.action in {"create_cron", "create_event", "create_voice"}:
                 if args.name is None:
                     raise ValueError(f"Missing 'name' for action '{args.action}'.")
                 wid = (
@@ -223,6 +239,12 @@ class ManageWorkflowsTool(BaseTool):
                         else WorkflowTriggerSpec(
                             type="interval", interval_seconds=args.interval_seconds
                         )
+                    )
+                elif args.action == "create_voice":
+                    trig = WorkflowTriggerSpec(
+                        type="voice_phrase",
+                        voice_phrases=list(args.voice_phrases or []),
+                        match_mode=args.match_mode,
                     )
                 else:
                     trig = WorkflowTriggerSpec(

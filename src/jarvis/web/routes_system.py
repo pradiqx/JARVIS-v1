@@ -530,7 +530,7 @@ def build_system_routes(panel: WebControlServer) -> list[Route]:
         for tool in mgr.tool_registry.list_tools():
             category = type(tool).__module__.rsplit(".", 1)[-1].replace("_", " ")
             ov = overrides.get(tool.name, "default")
-            eff = tool.risk_tier.value if ov == "default" else ov
+            eff = mgr.policy_engine.get_effective_tier(tool.name, tool.risk_tier)
             if (
                 q
                 and q not in tool.name.lower()

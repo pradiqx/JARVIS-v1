@@ -14,8 +14,9 @@ Button {
     readonly property bool iconOnly: text.length === 0 && iconName.length > 0
     readonly property color fgColor: {
         if (!btn.enabled) return Tokens.textMuted
-        if (btn.variant === "primary" || btn.variant === "danger") return Tokens.accentTextOnSolid
-        if (btn.variant === "soft_danger") return btn.hovered ? "#FFFFFF" : Tokens.danger
+        if (btn.variant === "primary") return Tokens.accentTextOnSolid
+        if (btn.variant === "danger") return "#FFFFFF"
+        if (btn.variant === "soft_danger") return (btn.hovered || btn.down) ? "#FFFFFF" : Tokens.danger
         return Tokens.textPrimary
     }
 
@@ -25,6 +26,8 @@ Button {
         : Math.max(compact ? 64 : 84, innerRow.implicitWidth + (compact ? 22 : 28))
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
+    Accessible.role: Accessible.Button
+    Accessible.name: btn.text.length > 0 ? btn.text : (btn.ToolTip.text.length > 0 ? btn.ToolTip.text : btn.iconName)
 
     background: Rectangle {
         radius: Tokens.radiusMd
@@ -34,15 +37,18 @@ Button {
                 return btn.down ? Tokens.accentHover : (btn.hovered ? Tokens.accentHover : Tokens.accent)
             }
             if (btn.variant === "danger") {
-                return btn.hovered || btn.down ? "#B91C1C" : Tokens.danger
+                if (btn.down) return "#7F1D1D"
+                return btn.hovered ? "#991B1B" : "#B91C1C"
             }
             if (btn.variant === "soft_danger") {
-                return btn.hovered ? Tokens.danger : Tokens.dangerSoft
+                if (btn.down) return "#7F1D1D"
+                return btn.hovered ? "#B91C1C" : Tokens.dangerSoft
             }
             if (btn.variant === "ghost") {
+                if (btn.down) return Tokens.bgHover
                 return btn.hovered ? Tokens.bgMuted : "transparent"
             }
-            return btn.hovered ? Tokens.bgHover : Tokens.bgSurface
+            return btn.down ? Tokens.bgMuted : (btn.hovered ? Tokens.bgHover : Tokens.bgSurface)
         }
         border.width: btn.visualFocus ? 2 : (btn.variant === "ghost" ? 0 : 1)
         border.color: {
@@ -97,7 +103,9 @@ Button {
                     font.family: Tokens.monoFamily
                     font.pixelSize: Tokens.font2Xs
                     font.weight: Font.DemiBold
-                    color: btn.variant === "primary" ? Tokens.accentTextOnSolid : Tokens.accent
+                    color: btn.variant === "primary"
+                        ? Tokens.accentTextOnSolid
+                        : (btn.variant === "danger" ? "#FFFFFF" : Tokens.accent)
                 }
             }
         }

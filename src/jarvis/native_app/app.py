@@ -266,7 +266,8 @@ class JarvisNativeApp:
         bridge.toggleRequested.connect(_toggle_window)
         bridge.quitRequested.connect(app.quit)
 
-        hotkey_filter: GlobalHotkeyFilter | None = None
+        ptt_hotkey_filter: GlobalHotkeyFilter | None = None
+        ptt_hotkey_text: str = self._settings.audio.earbuds.ptt_hotkey
         if sys.platform == "win32":
             try:
                 hotkey_filter = GlobalHotkeyFilter(
@@ -286,6 +287,89 @@ class JarvisNativeApp:
                 )
                 hotkey_filter = None
 
+        def _reload_hotkey(new_hotkey: str) -> tuple[bool, str]:
+            nonlocal hotkey_filter
+            if sys.platform != "win32":
+                return True, "Global hotkeys are Windows-only; preference saved."
+            clean = new_hotkey.strip()
+            if not clean:
+                return False, "Hotkey cannot be empty."
+            prev_text = hotkey_filter.hotkey if hotkey_filter is not None else ""
+            old_filter = hotkey_filter
+            if old_filter is not None:
+                with contextlib.suppress(Exception):
+                    app.removeNativeEventFilter(old_filter)
+                    old_filter.unregister()
+            try:
+                candidate = GlobalHotkeyFilter(clean, on_triggered=bridge.toggleWindowVisibility)
+                if not candidate.register(app):
+                    raise RuntimeError(f"'{clean}' is already in use by another app or invalid.")
+                hotkey_filter = candidate
+                return True, f"Global hotkey updated to {clean}."
+            except Exception as exc:
+                if prev_text:
+                    with contextlib.suppress(Exception):
+                        restored = GlobalHotkeyFilter(
+                            prev_text, on_triggered=bridge.toggleWindowVisibility
+                        )
+                        if restored.register(app):
+                            hotkey_filter = restored
+                return False, str(exc)
+
+        bridge.setHotkeyReloader(_reload_hotkey)
+
+        if sys.platform == "win32" and ptt_hotkey_text.strip():
+            try:
+                ptt_hotkey_filter = GlobalHotkeyFilter(
+                    ptt_hotkey_text,
+                    on_triggered=bridge.triggerEarbudsPtt,
+                    hotkey_id=0x4A58,
+                )
+                if not ptt_hotkey_filter.register(app):
+                    logger.warning("native_ptt_hotkey_unavailable", hotkey=ptt_hotkey_text)
+                    ptt_hotkey_filter = None
+            except Exception as exc:
+                logger.warning(
+                    "native_ptt_hotkey_init_failed", hotkey=ptt_hotkey_text, error=str(exc)
+                )
+                ptt_hotkey_filter = None
+
+        def _reload_ptt_hotkey(new_hotkey: str) -> tuple[bool, str]:
+            nonlocal ptt_hotkey_filter, ptt_hotkey_text
+            if sys.platform != "win32":
+                ptt_hotkey_text = new_hotkey.strip()
+                return True, "Global hotkeys are Windows-only; preference saved."
+            clean = new_hotkey.strip()
+            if not clean:
+                return False, "Tap-to-talk hotkey cannot be empty."
+            prev_text = ptt_hotkey_text
+            old_filter = ptt_hotkey_filter
+            if old_filter is not None:
+                with contextlib.suppress(Exception):
+                    app.removeNativeEventFilter(old_filter)
+                    old_filter.unregister()
+                ptt_hotkey_filter = None
+            try:
+                candidate = GlobalHotkeyFilter(
+                    clean, on_triggered=bridge.triggerEarbudsPtt, hotkey_id=0x4A58
+                )
+                if not candidate.register(app):
+                    raise RuntimeError(f"'{clean}' is already in use by another app or invalid.")
+                ptt_hotkey_filter = candidate
+                ptt_hotkey_text = clean
+                return True, f"Tap-to-talk hotkey updated to {clean}."
+            except Exception as exc:
+                if prev_text:
+                    with contextlib.suppress(Exception):
+                        restored = GlobalHotkeyFilter(
+                            prev_text, on_triggered=bridge.triggerEarbudsPtt, hotkey_id=0x4A58
+                        )
+                        if restored.register(app):
+                            ptt_hotkey_filter = restored
+                return False, str(exc)
+
+        bridge.setPttHotkeyReloader(_reload_ptt_hotkey)
+
         tray_mgr: NativeTrayManager | None = None
         if has_tray:
             tray_mgr = NativeTrayManager(bridge, parent=app)
@@ -295,6 +379,10 @@ class JarvisNativeApp:
                 with contextlib.suppress(Exception):
                     app.removeNativeEventFilter(hotkey_filter)
                     hotkey_filter.unregister()
+            if ptt_hotkey_filter is not None:
+                with contextlib.suppress(Exception):
+                    app.removeNativeEventFilter(ptt_hotkey_filter)
+                    ptt_hotkey_filter.unregister()
             if tray_mgr is not None:
                 tray_mgr.hide()
             bridge.detach()
@@ -305,6 +393,8 @@ class JarvisNativeApp:
 
         # Hydrate initial real data right after first paint (<50ms perceived startup)
         QtCore.QTimer.singleShot(40, bridge.initial_hydrate)
+        if not self._settings.onboarding.completed:
+            QtCore.QTimer.singleShot(200, bridge.openOnboardingWizard)
 
         ffmpeg_note = "ready" if shutil.which("ffmpeg") else "missing"
         logger.info(

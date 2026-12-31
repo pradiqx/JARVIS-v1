@@ -442,7 +442,7 @@ export const OverviewView: React.FC<OverviewViewProps> = ({ mobile = false }) =>
               type="text"
               value={quickPrompt}
               onChange={(e) => setQuickPrompt(e.target.value)}
-              placeholder="Ask JARVIS directly (English / தமிழ் / Tanglish)..."
+              placeholder="Ask JARVIS directly (English / Tanglish)..."
               className="hud-input flex-1"
             />
             <button type="submit" disabled={sending || !quickPrompt.trim()} className="hud-btn primary">

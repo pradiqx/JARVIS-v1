@@ -33,6 +33,7 @@ class SecurityPolicyEngine:
             if str(k).strip()
             and str(v).strip().lower() in {"safe", "confirm", "restricted", "disabled"}
         }
+        self._preset_tier_overrides: dict[str, str] = {}
 
     @property
     def path_guard(self) -> PathGuard:
@@ -55,22 +56,87 @@ class SecurityPolicyEngine:
         self._policy.tool_tier_overrides[clean_name] = normalized  # type: ignore[assignment]
         return normalized
 
+    def set_tool_tier_overrides_bulk(
+        self, tool_names: Sequence[str], tier: str | None
+    ) -> int:
+        """Apply or clear a tier override across multiple tools in one batch."""
+        if tier is None or tier.strip().lower() == "default":
+            normalized: str | None = None
+        else:
+            candidate = tier.strip().lower()
+            if candidate not in {"safe", "confirm", "restricted", "disabled"}:
+                raise ValueError(f"Unsupported tool risk tier override '{tier}'.")
+            normalized = candidate
+        changed = 0
+        for raw_name in tool_names:
+            clean_name = str(raw_name).strip()
+            if not clean_name:
+                continue
+            prev = self._tool_tier_overrides.get(clean_name)
+            if normalized is None:
+                if clean_name in self._tool_tier_overrides:
+                    self._tool_tier_overrides.pop(clean_name, None)
+                    self._policy.tool_tier_overrides.pop(clean_name, None)
+                    changed += 1
+            elif prev != normalized:
+                self._tool_tier_overrides[clean_name] = normalized
+                self._policy.tool_tier_overrides[clean_name] = normalized  # type: ignore[assignment]
+                changed += 1
+        return changed
+
+    def set_preset_tier_overrides(self, overrides: Mapping[str, str]) -> None:
+        """Replace in-memory safety preset baseline tiers without touching manual overrides."""
+        self._preset_tier_overrides = {
+            str(k).strip(): str(v).strip().lower()
+            for k, v in overrides.items()
+            if str(k).strip()
+            and str(v).strip().lower() in {"safe", "confirm", "restricted", "disabled"}
+        }
+
+    def get_preset_tier_override(self, tool_name: str) -> str | None:
+        """Return active preset baseline tier for `tool_name`, or None if using built-in."""
+        return self._preset_tier_overrides.get(tool_name)
+
+    def get_preset_tier_overrides(self) -> dict[str, str]:
+        """Return shallow copy of active safety preset baseline tiers."""
+        return dict(self._preset_tier_overrides)
+
+    def get_baseline_tier(self, tool_name: str, base_tier: RiskTier) -> str:
+        """Return preset baseline tier when defined, otherwise the tool's built-in risk tier."""
+        return self._preset_tier_overrides.get(tool_name) or base_tier.value
+
+    def get_effective_tier(self, tool_name: str, base_tier: RiskTier) -> str:
+        """Resolve effective tier: manual user override -> preset baseline -> built-in default."""
+        return (
+            self._tool_tier_overrides.get(tool_name)
+            or self._preset_tier_overrides.get(tool_name)
+            or base_tier.value
+        )
+
     def clear_tool_tier_overrides(self) -> None:
-        """Reset all per-tool risk overrides back to built-in defaults."""
+        """Reset all custom manual overrides back to active preset/default baselines."""
         self._tool_tier_overrides.clear()
         self._policy.tool_tier_overrides.clear()
 
     def get_tool_tier_override(self, tool_name: str) -> str | None:
-        """Return custom tier override for `tool_name`, or None if using default."""
+        """Return custom manual tier override for `tool_name`, or None if not customized."""
         return self._tool_tier_overrides.get(tool_name)
 
     def get_tool_tier_overrides(self) -> dict[str, str]:
-        """Return shallow copy of all configured per-tool tier overrides."""
+        """Return shallow copy of all configured manual per-tool tier overrides."""
         return dict(self._tool_tier_overrides)
 
     def disabled_tool_names(self) -> set[str]:
-        """Return set of tool names disabled by user PC control policy."""
-        return {name for name, tier in self._tool_tier_overrides.items() if tier == "disabled"}
+        """Return set of tool names effectively disabled (manual override or preset baseline)."""
+        disabled = {
+            name for name, tier in self._preset_tier_overrides.items() if tier == "disabled"
+        }
+        for name, tier in self._tool_tier_overrides.items():
+            if tier == "disabled":
+                disabled.add(name)
+            else:
+                disabled.discard(name)
+        return disabled
 
     def get_guardrails(self) -> dict[str, Any]:
         """Return current PathGuard roots, blocked paths, and shell denylist patterns."""
@@ -173,16 +239,24 @@ class SecurityPolicyEngine:
                     summary=display_summary,
                 )
 
-        override = self._tool_tier_overrides.get(tool_name)
-        if override == "disabled":
+        manual_override = self._tool_tier_overrides.get(tool_name)
+        preset_override = self._preset_tier_overrides.get(tool_name)
+        effective_override = manual_override or preset_override
+        source_label = "User-ranked" if manual_override is not None else "Preset-ranked"
+
+        if effective_override == "disabled":
             return PolicyDecision(
                 action=PolicyAction.DENY,
                 tier=RiskTier.RESTRICTED,
-                reason=f"Tool '{tool_name}' is disabled by user PC control policy.",
+                reason=f"Tool '{tool_name}' is disabled by {source_label.lower()} policy.",
                 summary=display_summary,
             )
 
-        if requires_opt_in_key and override != "safe" and not self.is_opted_in(requires_opt_in_key):
+        if (
+            requires_opt_in_key
+            and effective_override != "safe"
+            and not self.is_opted_in(requires_opt_in_key)
+        ):
             return PolicyDecision(
                 action=PolicyAction.DENY,
                 tier=RiskTier.RESTRICTED,
@@ -190,25 +264,25 @@ class SecurityPolicyEngine:
                 summary=display_summary,
             )
 
-        if override == "safe":
+        if effective_override == "safe":
             return PolicyDecision(
                 action=PolicyAction.ALLOW,
                 tier=RiskTier.SAFE,
-                reason="User-ranked Tier 1 (Always Allow).",
+                reason=f"{source_label} Tier 1 (Always Allow).",
                 summary=display_summary,
             )
-        if override == "confirm":
+        if effective_override == "confirm":
             return PolicyDecision(
                 action=PolicyAction.REQUIRE_CONFIRMATION,
                 tier=RiskTier.CONFIRM,
-                reason="User-ranked Tier 2 action requires 1x user confirmation.",
+                reason=f"{source_label} Tier 2 action requires 1x user confirmation.",
                 summary=display_summary,
             )
-        if override == "restricted":
+        if effective_override == "restricted":
             return PolicyDecision(
                 action=PolicyAction.REQUIRE_CONFIRMATION,
                 tier=RiskTier.RESTRICTED,
-                reason="User-ranked Tier 3 action requires 2x confirmation with warning.",
+                reason=f"{source_label} Tier 3 action requires 2x confirmation with warning.",
                 summary=display_summary,
             )
 

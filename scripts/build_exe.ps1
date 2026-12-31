@@ -13,7 +13,7 @@ Push-Location $ProjectRoot
 try {
     uv run python -c "import PyInstaller" 2>$null
     if ($LASTEXITCODE -ne 0) {
-        Write-Warning "PyInstaller is not installed in .venv. Install manually (`uv add --dev pyinstaller`) only if unsigned .exe execution is permitted on this PC."
+        Write-Warning "PyInstaller is not installed in .venv. Install manually ('uv add --dev pyinstaller') only if unsigned .exe execution is permitted on this PC."
         exit 1
     }
     uv run python -c "from pathlib import Path; from jarvis.onboarding import ensure_orb_icon; ensure_orb_icon(Path('data/jarvis_orb.ico'))"

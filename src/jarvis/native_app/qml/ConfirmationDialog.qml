@@ -190,6 +190,11 @@ Rectangle {
                     id: confirmPhraseField
                     Layout.fillWidth: true
                     placeholderText: "Type CONFIRM"
+                    onAccepted: {
+                        if (jarvisBridge && allowBtn.enabled) {
+                            jarvisBridge.resolveConfirmation(jarvisBridge.pendingCallId, true)
+                        }
+                    }
                 }
             }
 

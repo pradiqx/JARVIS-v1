@@ -332,3 +332,41 @@ class WorkspaceHandlersMixin(DispatcherMixinBase):
             return
         res = await self._client.delete_note_task(ns.item_id)
         self._emit(ns, res, lambda d: f"Item #{d.get('id')} deleted={d.get('deleted')}")
+
+    async def _cmd_telegram(self, ns: argparse.Namespace) -> None:
+        act = str(ns.cli_action)
+        if act == "status":
+            res = await self._client.telegram_status()
+            self._emit(
+                ns, res, lambda d: render_kv(list(d.items()), title="TELEGRAM GATEWAY STATUS")
+            )
+            return
+        if act == "pair":
+            res = await self._client.telegram_pair()
+            self._emit(
+                ns,
+                res,
+                lambda d: render_kv(
+                    [
+                        ("Pairing Code", d.get("code") or d.get("pairing_code")),
+                        ("Expires In (s)", d.get("expires_in_seconds")),
+                        ("Bot Username", d.get("bot_username") or "(unset)"),
+                    ],
+                    title="TELEGRAM PAIRING CODE",
+                ),
+            )
+            return
+        if act in {"enable", "disable", "unpair"}:
+            payload: dict[str, Any] = (
+                {"unpair_all": True} if act == "unpair" else {"enabled": (act == "enable")}
+            )
+            res = await self._client.telegram_config(payload)
+            self._emit(
+                ns, res, lambda d: render_kv(list(d.items()), title=f"TELEGRAM {act.upper()}")
+            )
+            return
+        if act == "set-token":
+            res = await self._client.telegram_config({"bot_token": str(ns.token)})
+            self._emit(
+                ns, res, lambda d: render_kv(list(d.items()), title="TELEGRAM TOKEN UPDATED")
+            )

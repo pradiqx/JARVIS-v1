@@ -77,6 +77,8 @@ export interface StudioSnapshot {
   vision: VisionStats;
   language_mode: "adaptive" | "english" | "tamil" | string;
   persona_register: string;
+  gemini_safety_mode?: "off" | "relaxed" | "default" | string;
+  custom_instructions?: string;
   thinking_level: string;
   voice_name: string;
   ollama_model: string;

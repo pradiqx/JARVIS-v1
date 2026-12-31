@@ -88,6 +88,7 @@ async def test_session_manager_hot_reloads_mcp_enforces_tier_and_persists(
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     settings.memory.enable_embeddings = False
+    settings.web.safety_preset = "balanced"
 
     sessions_created: list[_FakeRemoteMCPSession] = []
 

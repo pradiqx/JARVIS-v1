@@ -8,6 +8,10 @@ Rectangle {
     color: Tokens.bgSurface
     width: 392
 
+    Keys.onEscapePressed: {
+        if (jarvisBridge) jarvisBridge.setConversationOpen(false)
+    }
+
     Rectangle {
         anchors.left: parent.left
         anchors.top: parent.top
@@ -91,7 +95,7 @@ Rectangle {
             visible: transcriptView.count === 0
             iconName: "chat"
             heading: "No messages in this session yet"
-            explanation: "Speak normally or type below in English, Tamil, or Tanglish whenever you want JARVIS to help."
+            explanation: "Speak normally or type below in English or Tanglish whenever you want JARVIS to help."
         }
 
         ListView {
@@ -113,11 +117,16 @@ Rectangle {
             }
 
             delegate: Rectangle {
+                id: msgDelegate
                 required property string speaker
                 required property string messageText
                 required property string language
                 required property string timestamp
                 required property bool isFinal
+                required property string cardType
+                required property string cardJson
+                required property string meta
+                required property string verification
 
                 width: transcriptView.width
                 radius: Tokens.radiusLg
@@ -151,6 +160,11 @@ Rectangle {
                             text: language.toUpperCase()
                             tone: "neutral"
                         }
+                        StudioBadge {
+                            visible: isFinal && speaker === "jarvis" && verification.length > 0
+                            text: verification === "verified" ? "Verified" : (verification === "action_failed" ? "Action Failed" : "Unverified")
+                            tone: verification === "verified" ? "success" : (verification === "action_failed" ? "danger" : "warning")
+                        }
 
                         Item { Layout.fillWidth: true }
 
@@ -178,6 +192,14 @@ Rectangle {
                         font.pixelSize: Tokens.fontSm
                         color: Tokens.textPrimary
                         wrapMode: Text.WordWrap
+                    }
+
+                    RichResultCard {
+                        visible: msgDelegate.cardType.length > 0
+                        Layout.fillWidth: true
+                        cardType: msgDelegate.cardType
+                        cardJson: msgDelegate.cardJson
+                        toolName: msgDelegate.meta
                     }
                 }
             }

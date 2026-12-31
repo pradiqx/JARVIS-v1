@@ -194,6 +194,8 @@ class WebControlServer:
             "vision": self._mgr.vision_controller.stats,
             "language_mode": s.brain.language_mode,
             "persona_register": s.brain.persona_register,
+            "gemini_safety_mode": s.brain.gemini_safety_mode,
+            "custom_instructions": s.brain.custom_instructions,
             "thinking_level": s.brain.thinking_level,
             "voice_name": s.brain.voice_name,
             "ollama_model": s.offline.ollama_model,

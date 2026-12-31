@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 from typing import TYPE_CHECKING, Any
 
 from PySide6 import QtCore
@@ -10,6 +11,7 @@ from PySide6 import QtCore
 from jarvis.connectors.config import CustomConnectorConfig, RestActionSpec, slugify_connector_id
 from jarvis.mcp_client.config import MCPServerConfig
 from jarvis.native_app._collectors import (
+    build_action_tier_groups,
     format_gallery_rows,
     format_mcp_rows,
     format_plugin_rows,
@@ -38,10 +40,21 @@ class _BridgeExtensionsMixin:
         self._rest_connectors_model.set_items(
             format_rest_rows(mgr.connector_manager.list_custom_connectors())
         )
-        self._tools_model.set_items(
-            format_tool_rows(mgr.tool_registry.list_tools(), mgr.policy_engine)
+        tools = mgr.tool_registry.list_tools()
+        all_rows = format_tool_rows(tools, mgr.policy_engine)
+        self._all_tools_cache = list(all_rows)
+        self._tools_model.set_items(all_rows)
+        groups, custom_count, summary = build_action_tier_groups(
+            tools,
+            mgr.policy_engine,
+            query=self._action_tier_query,
+            tier_filter=self._action_tier_filter,
         )
+        self._action_tier_groups = groups
+        self._custom_tier_override_count = custom_count
+        self._action_tier_summary = summary
         self.extensionsChanged.emit()
+        self.securityMemoryChanged.emit()
 
     @QtCore.Slot(str)
     def searchTools(self: Any, query: str) -> None:
@@ -72,6 +85,7 @@ class _BridgeExtensionsMixin:
             )
 
         def _ok(_res: Any) -> None:
+            self.formCleared.emit("gallery_setup")
             self.refreshExtensions()
             self.refreshWorkspaceStatus()
             self.refreshSecurityAndMemory()
@@ -152,7 +166,11 @@ class _BridgeExtensionsMixin:
                 if risk_tier in {"safe", "confirm", "restricted"}
                 else RiskTier.CONFIRM
             )
-            args_list = [a for a in args_space_sep.strip().split(" ") if a] if tr == "stdio" else []
+            args_list = (
+                [a.strip('"') for a in shlex.split(args_space_sep.strip(), posix=False)]
+                if tr == "stdio" and args_space_sep.strip()
+                else []
+            )
             cfg = MCPServerConfig(
                 id=server_id.strip().lower(),
                 name=name.strip() or server_id.strip(),
@@ -172,6 +190,7 @@ class _BridgeExtensionsMixin:
             await mgr.mcp_manager.add_or_update_server(cfg)
 
         def _ok(_res: Any) -> None:
+            self.formCleared.emit("mcp_form")
             self.refreshExtensions()
             self._set_banner(f"Saved MCP server '{cfg.id}'.", "success")
 

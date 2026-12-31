@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -16,6 +17,28 @@ from jarvis.core.events import SystemAlertEvent
 logger = get_logger("jarvis.audio.devices")
 
 StreamKind = Literal["input", "output"]
+_PA_REINIT_LOCK = threading.Lock()
+
+
+def reinitialize_portaudio() -> bool:
+    """Re-initialize PortAudio so newly connected Bluetooth endpoints appear live.
+
+    Callers MUST stop and close all active InputStream/OutputStream handles before
+    calling this function.
+    """
+    with _PA_REINIT_LOCK:
+        term = getattr(sd, "_terminate", None)
+        init = getattr(sd, "_initialize", None)
+        if not callable(term) or not callable(init):
+            return False
+        try:
+            term()
+            init()
+            logger.info("portaudio_reinitialized")
+            return True
+        except Exception as exc:
+            logger.warning("portaudio_reinit_failed", error=str(exc))
+            return False
 
 
 class AudioDeviceError(RuntimeError):
@@ -93,10 +116,76 @@ def _emit_fallback_alert(
         event_bus.publish_threadsafe(alert, loop)
 
 
+def _hostapi_rank(hostapi: str) -> int:
+    """Rank Windows host APIs so clean low-latency WASAPI wins and WDM-KS is avoided."""
+    lower = hostapi.lower()
+    if "wasapi" in lower:
+        return 0
+    if "directsound" in lower:
+        return 1
+    if "wdm-ks" in lower or "wdm_ks" in lower:
+        return 99
+    if "mme" in lower:
+        return 2
+    return 10
+
+
 def _rank_match(device: AudioDeviceInfo, kind: StreamKind) -> tuple[int, int, int]:
     is_default = device.is_default_input if kind == "input" else device.is_default_output
-    is_wasapi = "wasapi" in device.hostapi.lower()
-    return (0 if is_default else 1, 0 if is_wasapi else 1, device.index)
+    return (_hostapi_rank(device.hostapi), 0 if is_default else 1, device.index)
+
+
+def _prefer_wasapi_default(
+    default_dev: AudioDeviceInfo,
+    candidates: list[AudioDeviceInfo],
+    kind: StreamKind,
+) -> AudioDeviceInfo:
+    """Promote an MME/non-WASAPI OS default to its matching clean WASAPI endpoint."""
+    if _hostapi_rank(default_dev.hostapi) == 0:
+        return default_dev
+
+    default_norm = " ".join(default_dev.name.lower().split())
+    if not default_norm:
+        return default_dev
+
+    # Windows MME caps szPname at 31 chars (MAXPNAMELEN - 1), often mid-word or mid-paren.
+    allow_prefix = len(default_dev.name) >= 30 or (
+        "(" in default_norm and not default_norm.endswith(")")
+    )
+
+    wasapi_matches: list[tuple[tuple[int, int, int, int], AudioDeviceInfo]] = []
+    for dev in candidates:
+        if _hostapi_rank(dev.hostapi) != 0:
+            continue
+        cand_norm = " ".join(dev.name.lower().split())
+        is_exact = cand_norm == default_norm
+        if not is_exact and not (allow_prefix and cand_norm.startswith(default_norm)):
+            continue
+        is_default = dev.is_default_input if kind == "input" else dev.is_default_output
+        rank = (
+            0 if is_exact else 1,
+            0 if is_default else 1,
+            abs(len(cand_norm) - len(default_norm)),
+            dev.index,
+        )
+        wasapi_matches.append((rank, dev))
+
+    if not wasapi_matches:
+        return default_dev
+
+    wasapi_matches.sort(key=lambda item: item[0])
+    promoted = wasapi_matches[0][1]
+    if promoted.index != default_dev.index:
+        logger.debug(
+            "audio_default_promoted_to_wasapi",
+            kind=kind,
+            from_index=default_dev.index,
+            from_hostapi=default_dev.hostapi,
+            from_name=default_dev.name,
+            to_index=promoted.index,
+            to_name=promoted.name,
+        )
+    return promoted
 
 
 def resolve_device(
@@ -112,13 +201,17 @@ def resolve_device(
     if not candidates:
         raise AudioDeviceError(f"No {kind} audio devices detected on this system.")
 
+    fallback_first = next(
+        (d for d in candidates if _hostapi_rank(d.hostapi) < 99),
+        candidates[0],
+    )
     default_dev = next(
         (d for d in candidates if (d.is_default_input if kind == "input" else d.is_default_output)),
-        candidates[0],
+        fallback_first,
     )
 
     if spec is None or (isinstance(spec, str) and not spec.strip()):
-        return default_dev, False
+        return _prefer_wasapi_default(default_dev, candidates, kind), False
 
     if isinstance(spec, int) or (isinstance(spec, str) and spec.strip().isdigit()):
         target_idx = int(spec)
@@ -131,7 +224,7 @@ def resolve_device(
         )
         logger.warning("audio_device_fallback", kind=kind, spec=spec, fallback=default_dev.name)
         _emit_fallback_alert(msg, event_bus, loop)
-        return default_dev, True
+        return _prefer_wasapi_default(default_dev, candidates, kind), True
 
     needle = str(spec).strip().lower()
     matches = [d for d in candidates if needle in d.name.lower()]
@@ -145,7 +238,7 @@ def resolve_device(
     )
     logger.warning("audio_device_fallback", kind=kind, spec=spec, fallback=default_dev.name)
     _emit_fallback_alert(msg, event_bus, loop)
-    return default_dev, True
+    return _prefer_wasapi_default(default_dev, candidates, kind), True
 
 
 def negotiate_stream_format(

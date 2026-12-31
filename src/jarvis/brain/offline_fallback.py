@@ -1,25 +1,18 @@
-"""Local offline fallback brain: Ollama qwen2.5:3b + Windows SAPI5 / optional Whisper STT/TTS."""
+"""Local offline fallback brain: Ollama streaming/VLM + Kokoro/WinRT/SAPI5/Whisper."""
 
 from __future__ import annotations
 
 import asyncio
 import base64
-import contextlib
 import inspect
 import io
 import json
-import os
-import re
-import subprocess
-import sys
 import time
-import wave
 from collections.abc import Callable
 from typing import Any, Protocol
 
 import httpx
 
-from jarvis.audio.pcm import resample_pcm16
 from jarvis.brain.base import (
     AudioChunkCallback,
     DisconnectCallback,
@@ -32,15 +25,35 @@ from jarvis.brain.base import (
     TurnMetrics,
     TurnMetricsCallback,
 )
+from jarvis.brain.offline_tts import (
+    KOKORO_MODEL_FILENAME,
+    KOKORO_VOICES_FILENAME,
+    AutoLocalTTSBackend,
+    KokoroOnnxTTSBackend,
+    LocalTTSBackend,
+    PersistentWinRtTTSWorker,
+    WindowsSapiTTSBackend,
+    _clean_tts_text,
+    _decode_sapi_tts_output,
+    _NullTTSBackend,
+    pcm16_to_wav_bytes,
+    pop_complete_sentences,
+    select_sapi_voice,
+)
 from jarvis.config.logging_setup import get_logger
-from jarvis.config.settings import JarvisSettings, resolve_powershell_executable
+from jarvis.config.settings import JarvisSettings
 from jarvis.core.event_bus import EventBus
 from jarvis.core.events import InterruptPlaybackEvent, SystemAlertEvent, TranscriptEvent
+from jarvis.core.grounding import (
+    TurnToolOutcome,
+    build_retry_correction_prompt,
+    grounding_temperature,
+    verify_reply_against_tools,
+)
+from jarvis.core.tanglish import tamil_to_tanglish
 
 logger = get_logger("jarvis.brain.offline_fallback")
 
-_TAMIL_CHAR_RE = re.compile(r"[\u0B80-\u0BFF]")
-_MARKDOWN_CLEAN_RE = re.compile(r"[`*_#>]+")
 _PCM_24K_CHUNK_BYTES = 960  # 20 ms at 24 kHz mono 16-bit LE
 _MAX_AUDIO_UTT_BYTES = 16000 * 2 * 30  # 30 seconds max 16 kHz mono 16-bit LE
 
@@ -58,164 +71,6 @@ class LocalSTTBackend(Protocol):
         """Transcribe an utterance of 16 kHz mono 16-bit LE PCM into text."""
 
 
-class LocalTTSBackend(Protocol):
-    """Protocol for offline 24 kHz mono 16-bit LE PCM text-to-speech."""
-
-    async def synthesize(self, text: str) -> bytes:
-        """Synthesize spoken text into raw 24 kHz mono 16-bit LE PCM bytes."""
-
-
-def pcm16_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 16000, channels: int = 1) -> bytes:
-    """Wrap raw 16-bit LE PCM samples inside a standard RIFF WAVE container."""
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wf:
-        wf.setnchannels(channels)
-        wf.setsampwidth(2)
-        wf.setframerate(sample_rate)
-        wf.writeframes(pcm_bytes)
-    return buf.getvalue()
-
-
-def _clean_tts_text(text: str) -> str:
-    cleaned = _MARKDOWN_CLEAN_RE.sub(" ", text)
-    return re.sub(r"\s+", " ", cleaned).strip()
-
-
-def select_sapi_voice(text: str, *, english_voice: str, tamil_voice: str) -> str:
-    """Select native Windows SAPI5 voice based on presence of Tamil Unicode script."""
-    if _TAMIL_CHAR_RE.search(text):
-        return tamil_voice
-    return english_voice
-
-
-class WindowsSapiTTSBackend:
-    """Zero-dependency offline TTS via Windows System.Speech -> 24 kHz mono PCM."""
-
-    def __init__(
-        self,
-        *,
-        english_voice: str = "Microsoft David Desktop",
-        tamil_voice: str = "Microsoft Valluvar",
-        timeout_seconds: float = 15.0,
-    ) -> None:
-        self._english_voice = english_voice
-        self._tamil_voice = tamil_voice
-        self._timeout_seconds = timeout_seconds
-
-    def _synthesize_sync(self, text: str, voice_name: str) -> bytes:
-        if sys.platform != "win32":
-            return b""
-        text_b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
-        voice_b64 = base64.b64encode(voice_name.encode("utf-8")).decode("ascii")
-        ps_script = (
-            "Add-Type -AssemblyName System.Speech; "
-            "$txt = [System.Text.Encoding]::UTF8.GetString("
-            "[System.Convert]::FromBase64String($env:JARVIS_TTS_B64)); "
-            "$vname = [System.Text.Encoding]::UTF8.GetString("
-            "[System.Convert]::FromBase64String($env:JARVIS_VOICE_B64)); "
-            "$synth = New-Object System.Speech.Synthesis.SpeechSynthesizer; "
-            "$hasDesktop = @($synth.GetInstalledVoices() | Where-Object { "
-            "$_.Enabled -and ($_.VoiceInfo.Name -eq $vname "
-            "-or $_.VoiceInfo.Name -like ($vname + '*')) "
-            "}).Count -gt 0; "
-            "if ($hasDesktop -or [string]::IsNullOrWhiteSpace($vname)) { "
-            "  try { if ($vname) { $synth.SelectVoice($vname) } } catch {}; "
-            "  $fmt = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo("
-            "24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, "
-            "[System.Speech.AudioFormat.AudioChannel]::Mono); "
-            "  $ms = New-Object System.IO.MemoryStream; "
-            "  $synth.SetOutputToAudioStream($ms, $fmt); "
-            "  $synth.Speak($txt); "
-            "  $synth.Dispose(); "
-            "  $arr = $ms.ToArray(); "
-            "  if ($arr.Length -gt 0) { "
-            "    Write-Output ('PCM:' + [System.Convert]::ToBase64String($arr)); exit 0 "
-            "  } "
-            "} else { $synth.Dispose() }; "
-            "Add-Type -AssemblyName System.Runtime.WindowsRuntime; "
-            "[Windows.Media.SpeechSynthesis.SpeechSynthesizer, "
-            "Windows.Media.SpeechSynthesis, ContentType=WindowsRuntime] | Out-Null; "
-            "$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object { "
-            "$_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and "
-            "$_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' })[0]; "
-            "$ws = New-Object Windows.Media.SpeechSynthesis.SpeechSynthesizer; "
-            "$allV = [Windows.Media.SpeechSynthesis.SpeechSynthesizer]::AllVoices; "
-            "$picked = $allV | Where-Object { "
-            "$_.DisplayName -eq $vname -or $_.DisplayName -like ($vname + '*') "
-            "} | Select-Object -First 1; "
-            "if ($picked -ne $null) { $ws.Voice = $picked }; "
-            "$op = $ws.SynthesizeTextToStreamAsync($txt); "
-            "$sType = [Windows.Media.SpeechSynthesis.SpeechSynthesisStream]; "
-            "$task = $asTask.MakeGenericMethod($sType).Invoke($null, @($op)); "
-            "$stream = $task.GetAwaiter().GetResult(); "
-            "$net = [System.IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($stream); "
-            "$ms2 = New-Object System.IO.MemoryStream; "
-            "$net.CopyTo($ms2); "
-            "$ws.Dispose(); "
-            "$wav = $ms2.ToArray(); "
-            "if ($wav.Length -gt 0) { "
-            "  Write-Output ('WAV:' + [System.Convert]::ToBase64String($wav)) "
-            "}"
-        )
-        env = dict(os.environ)
-        env["JARVIS_TTS_B64"] = text_b64
-        env["JARVIS_VOICE_B64"] = voice_b64
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
-            [
-                resolve_powershell_executable(),
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                ps_script,
-            ],
-            capture_output=True,
-            text=True,
-            timeout=self._timeout_seconds,
-            env=env,
-            creationflags=creationflags,
-            check=False,
-            shell=False,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return b""
-        return _decode_sapi_tts_output(proc.stdout.strip())
-
-    async def synthesize(self, text: str) -> bytes:
-        clean = _clean_tts_text(text)
-        if not clean:
-            return b""
-        voice = select_sapi_voice(
-            clean,
-            english_voice=self._english_voice,
-            tamil_voice=self._tamil_voice,
-        )
-        return await asyncio.to_thread(self._synthesize_sync, clean, voice)
-
-
-def _decode_sapi_tts_output(payload: str) -> bytes:
-    """Decode raw PCM or RIFF WAV payload emitted by Windows SAPI5 / WinRT helper."""
-    if payload.startswith("PCM:"):
-        with contextlib.suppress(Exception):
-            return base64.b64decode(payload[4:].strip())
-        return b""
-    if payload.startswith("WAV:"):
-        with contextlib.suppress(Exception):
-            wav_bytes = base64.b64decode(payload[4:].strip())
-            with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-                channels = wf.getnchannels()
-                sampwidth = wf.getsampwidth()
-                rate = wf.getframerate()
-                frames = wf.readframes(wf.getnframes())
-            if sampwidth != 2 or not frames:
-                return b""
-            return resample_pcm16(frames, src_rate=rate, dst_rate=24000, channels=channels)
-        return b""
-    with contextlib.suppress(Exception):
-        return base64.b64decode(payload)
-    return b""
-
-
 class WindowsSapiSTTBackend:
     """Zero-dependency offline STT using Windows System.Speech.Recognition."""
 
@@ -223,6 +78,12 @@ class WindowsSapiSTTBackend:
         self._timeout_seconds = timeout_seconds
 
     def _transcribe_sync(self, pcm_16khz: bytes) -> str:
+        import os
+        import subprocess
+        import sys
+
+        from jarvis.config.settings import resolve_powershell_executable
+
         if sys.platform != "win32" or len(pcm_16khz) < 3200:
             return ""
         wav_bytes = pcm16_to_wav_bytes(pcm_16khz, sample_rate=16000, channels=1)
@@ -242,7 +103,7 @@ class WindowsSapiSTTBackend:
         env = dict(os.environ)
         env["JARVIS_STT_WAV_B64"] = wav_b64
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        proc = subprocess.run(  # noqa: S603 - resolved PowerShell binary with shell=False
+        proc = subprocess.run(  # noqa: S603 - resolved PowerShell executable with shell=False
             [
                 resolve_powershell_executable(),
                 "-NoProfile",
@@ -320,9 +181,30 @@ class AutoLocalSTTBackend:
         return await self._sapi_stt.transcribe(pcm_16khz)
 
 
-class _NullTTSBackend:
-    async def synthesize(self, text: str) -> bytes:
-        return b""
+async def list_local_ollama_models(
+    base_url: str,
+    *,
+    http_client_factory: HttpClientFactory | None = None,
+) -> list[str]:
+    """Query local Ollama `/api/tags` endpoint for installed model names cleanly."""
+    factory = http_client_factory or _default_http_factory
+    url = f"{base_url.rstrip('/')}/api/tags"
+    try:
+        async with factory(2.0) as client:
+            resp = await client.get(url)
+            if resp.status_code >= 400:
+                return []
+            payload = resp.json()
+        models = payload.get("models") if isinstance(payload, dict) else []
+        if not isinstance(models, list):
+            return []
+        return [
+            str(m.get("name") or "").strip()
+            for m in models
+            if isinstance(m, dict) and str(m.get("name") or "").strip()
+        ]
+    except Exception:
+        return []
 
 
 def _normalize_ollama_tools(tools: list[Any] | None) -> list[dict[str, Any]]:
@@ -382,7 +264,7 @@ def _parse_ollama_tool_calls(raw_calls: Any, turn_index: int) -> list[ToolCallPa
 
 
 class OfflineFallbackEngine(SessionEngine):
-    """SessionEngine powered by local Ollama (qwen2.5:3b) + local STT/TTS."""
+    """SessionEngine powered by local Ollama (streaming + VLM) + Kokoro/WinRT/Whisper."""
 
     def __init__(
         self,
@@ -402,10 +284,7 @@ class OfflineFallbackEngine(SessionEngine):
         elif self._offline_cfg.tts_backend == "none":
             self._tts = _NullTTSBackend()
         else:
-            self._tts = WindowsSapiTTSBackend(
-                english_voice=self._offline_cfg.tts_english_voice,
-                tamil_voice=self._offline_cfg.tts_tamil_voice,
-            )
+            self._tts = AutoLocalTTSBackend(settings)
         self._http_factory = http_client_factory or _default_http_factory
 
         self._connected = False
@@ -413,6 +292,7 @@ class OfflineFallbackEngine(SessionEngine):
         self._ollama_tools: list[dict[str, Any]] = []
         self._history: list[dict[str, Any]] = []
         self._audio_buffer = bytearray()
+        self._latest_video_frame: bytes | None = None
 
         self._audio_callback: AudioChunkCallback | None = None
         self._metrics_callback: TurnMetricsCallback | None = None
@@ -461,12 +341,15 @@ class OfflineFallbackEngine(SessionEngine):
         self._ollama_tools = _normalize_ollama_tools(tools)
         self._history.clear()
         self._audio_buffer.clear()
+        self._latest_video_frame = None
         self._audio_epoch = 0
         self._suppressed_epoch = -1
         self._connected = True
         logger.info(
             "offline_engine_connected",
             model=self._offline_cfg.ollama_model,
+            vision_model=self._offline_cfg.ollama_vision_model,
+            tts_backend=self._offline_cfg.tts_backend,
             tools=len(self._ollama_tools),
         )
 
@@ -478,15 +361,21 @@ class OfflineFallbackEngine(SessionEngine):
             self._audio_buffer.extend(pcm_16khz[:remaining])
 
     async def send_video_frame(self, jpeg_bytes: bytes) -> None:
-        # Offline qwen2.5:3b is text/tool-only; silently ignore video frames.
-        return None
+        """Retain latest JPEG frame for local VLM turns when ollama_vision_model is set."""
+        if self._connected and jpeg_bytes:
+            self._latest_video_frame = bytes(jpeg_bytes)
 
     async def send_text(self, text: str) -> None:
         clean = text.strip()
         if not clean or not self._connected:
             return
         await self._emit_event(
-            TranscriptEvent(speaker="user", text=clean, is_final=True, source="brain.offline")
+            TranscriptEvent(
+                speaker="user",
+                text=tamil_to_tanglish(clean),
+                is_final=True,
+                source="brain.offline",
+            )
         )
         self._schedule_turn(clean)
 
@@ -510,15 +399,16 @@ class OfflineFallbackEngine(SessionEngine):
             return
         if not transcript:
             return
+        tl_transcript = tamil_to_tanglish(transcript)
         await self._emit_event(
             TranscriptEvent(
                 speaker="user",
-                text=transcript,
+                text=tl_transcript,
                 is_final=True,
                 source="brain.offline_stt",
             )
         )
-        self._schedule_turn(transcript)
+        self._schedule_turn(tl_transcript)
 
     async def send_tool_responses(self, responses: list[ToolResultPayload]) -> None:
         fut = self._pending_tool_future
@@ -546,6 +436,7 @@ class OfflineFallbackEngine(SessionEngine):
         self._connected = False
         self._suppressed_epoch = self._audio_epoch
         self._audio_buffer.clear()
+        self._latest_video_frame = None
         fut = self._pending_tool_future
         self._pending_tool_future = None
         if fut is not None and not fut.done():
@@ -556,6 +447,9 @@ class OfflineFallbackEngine(SessionEngine):
             task.cancel()
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
+        close_fn = getattr(self._tts, "close", None)
+        if callable(close_fn):
+            close_fn()
         logger.info("offline_engine_disconnected")
 
     def _schedule_turn(self, prompt_text: str) -> None:
@@ -563,7 +457,23 @@ class OfflineFallbackEngine(SessionEngine):
         self._active_tasks.add(task)
         task.add_done_callback(self._active_tasks.discard)
 
+    async def _speak_sentence(self, text: str, epoch: int, turn_start: float) -> float | None:
+        if not text.strip() or not self._connected or self._suppressed_epoch == epoch:
+            return None
+        try:
+            pcm_24k = await self._tts.synthesize(text)
+        except Exception as exc:
+            logger.warning("offline_tts_failed", error=str(exc))
+            return None
+        if pcm_24k and self._connected and self._suppressed_epoch != epoch:
+            ttfa_ms = (time.monotonic() - turn_start) * 1000.0
+            self._stream_pcm_chunks(pcm_24k, epoch)
+            return ttfa_ms
+        return None
+
     async def _run_turn(self, prompt_text: str) -> None:
+        import time
+
         async with self._turn_lock:
             if not self._connected:
                 return
@@ -573,10 +483,22 @@ class OfflineFallbackEngine(SessionEngine):
             turn_idx = self._turn_index
             turn_start = time.monotonic()
 
-            self._history.append({"role": "user", "content": prompt_text})
+            user_msg: dict[str, Any] = {"role": "user", "content": prompt_text}
+            vlm_model = self._offline_cfg.ollama_vision_model.strip()
+            if self._latest_video_frame and vlm_model:
+                user_msg["images"] = [base64.b64encode(self._latest_video_frame).decode("ascii")]
+                self._latest_video_frame = None
+            self._history.append(user_msg)
+
             reply_text = ""
+            spoke_during_stream = False
+            stream_ttfa_ms: float | None = None
+            token_counts: dict[str, int | None] = {}
+            outcomes = TurnToolOutcome()
             try:
-                reply_text = await self._chat_with_tools_loop(turn_idx, epoch)
+                reply_text, spoke_during_stream, stream_ttfa_ms, token_counts = (
+                    await self._chat_with_tools_loop(turn_idx, epoch, turn_start, outcomes)
+                )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -595,96 +517,169 @@ class OfflineFallbackEngine(SessionEngine):
             if not self._connected or self._suppressed_epoch == epoch:
                 return
 
-            if reply_text:
+            verdict = verify_reply_against_tools(reply_text, outcomes)
+            if (
+                verdict.contradiction
+                and self._settings.brain.grounding_mode == "strict"
+                and self._connected
+                and self._suppressed_epoch != epoch
+            ):
+                # One grounded retry on contradiction before surfacing warning/correction.
+                retry_note = build_retry_correction_prompt(verdict)
+                self._history.append({"role": "system", "content": retry_note})
+                try:
+                    retry_msg = await self._post_ollama_chat(include_tools=False)
+                    retry_text = str((retry_msg or {}).get("content") or "").strip()
+                    if retry_text:
+                        reply_text = retry_text
+                        spoke_during_stream = False
+                        if self._history and self._history[-2].get("role") == "assistant":
+                            self._history[-2]["content"] = tamil_to_tanglish(reply_text)
+                        else:
+                            self._history.append(
+                                {"role": "assistant", "content": tamil_to_tanglish(reply_text)}
+                            )
+                        verdict = verify_reply_against_tools(reply_text, outcomes)
+                except Exception as exc:
+                    logger.debug("offline_grounding_retry_failed", error=str(exc))
+                finally:
+                    # Drop transient correction system prompt from persisted conversation history.
+                    self._history = [
+                        m for m in self._history if m.get("content") != retry_note
+                    ]
+
+            display_reply = tamil_to_tanglish(reply_text)
+            if verdict.contradiction and verdict.correction_note:
+                display_reply = (
+                    f"{display_reply}\n\n[{verdict.correction_note}]"
+                    if display_reply
+                    else verdict.correction_note
+                )
+                await self._emit_event(
+                    SystemAlertEvent(
+                        level="warning",
+                        message=verdict.correction_note,
+                        source="brain.grounding",
+                    )
+                )
+
+            if display_reply:
                 await self._emit_event(
                     TranscriptEvent(
                         speaker="jarvis",
-                        text=reply_text,
+                        text=display_reply,
                         is_final=True,
+                        verification=verdict.status,
                         source="brain.offline",
                     )
                 )
 
-            ttfa_ms: float | None = None
-            if reply_text:
-                try:
-                    pcm_24k = await self._tts.synthesize(reply_text)
-                except Exception as exc:
-                    logger.warning("offline_tts_failed", error=str(exc))
-                    pcm_24k = b""
-                if pcm_24k and self._connected and self._suppressed_epoch != epoch:
-                    ttfa_ms = (time.monotonic() - turn_start) * 1000.0
-                    self._stream_pcm_chunks(pcm_24k, epoch)
+            ttfa_ms = stream_ttfa_ms
+            if reply_text and not spoke_during_stream:
+                # Preserve raw Tamil Unicode for offline TTS voice routing (Microsoft Valluvar).
+                ttfa_ms = await self._speak_sentence(reply_text, epoch, turn_start)
 
             if self._metrics_callback is not None and self._connected:
                 self._metrics_callback(
                     TurnMetrics(
                         turn_index=turn_idx,
                         ttfa_ms=ttfa_ms,
-                        user_transcript=prompt_text,
-                        jarvis_transcript=reply_text,
+                        user_transcript=tamil_to_tanglish(prompt_text),
+                        jarvis_transcript=display_reply,
                         interrupted=(self._suppressed_epoch == epoch),
+                        prompt_tokens=token_counts.get("prompt"),
+                        response_tokens=token_counts.get("response"),
+                        total_tokens=token_counts.get("total"),
                     )
                 )
 
-    async def _chat_with_tools_loop(self, turn_idx: int, epoch: int) -> str:
+    async def _chat_with_tools_loop(
+        self,
+        turn_idx: int,
+        epoch: int,
+        turn_start: float,
+        outcomes: TurnToolOutcome | None = None,
+    ) -> tuple[str, bool, float | None, dict[str, int | None]]:
         max_rounds = max(1, int(self._offline_cfg.max_tool_rounds))
         allow_tools = bool(self._ollama_tools)
+        usage: dict[str, int | None] = {}
 
         for _ in range(max_rounds):
             if not self._connected or self._suppressed_epoch == epoch:
-                return ""
-            msg = await self._post_ollama_chat(include_tools=allow_tools)
-            if msg is None and allow_tools:
-                allow_tools = False
-                msg = await self._post_ollama_chat(include_tools=False)
-            if msg is None:
-                return ""
+                return "", False, None, usage
+            if allow_tools:
+                msg = await self._post_ollama_chat(include_tools=True)
+                if msg is None:
+                    allow_tools = False
+                    text, spoken, ttfa, usage = await self._stream_ollama_reply(epoch, turn_start)
+                    if text:
+                        self._history.append(
+                            {"role": "assistant", "content": tamil_to_tanglish(text)}
+                        )
+                    return text, spoken, ttfa, usage
 
-            tool_calls = _parse_ollama_tool_calls(msg.get("tool_calls"), turn_idx)
-            content = str(msg.get("content") or "").strip()
+                tool_calls = _parse_ollama_tool_calls(msg.get("tool_calls"), turn_idx)
+                content = str(msg.get("content") or "").strip()
+                if not tool_calls or self._tool_call_callback is None:
+                    if content:
+                        self._history.append(
+                            {"role": "assistant", "content": tamil_to_tanglish(content)}
+                        )
+                    return content, False, None, usage
 
-            if not tool_calls or self._tool_call_callback is None:
-                if content:
-                    self._history.append({"role": "assistant", "content": content})
-                return content
-
-            self._history.append(
-                {
-                    "role": "assistant",
-                    "content": content,
-                    "tool_calls": msg.get("tool_calls"),
-                }
-            )
-            responses = await self._dispatch_tool_calls(tool_calls)
-            for res in responses:
                 self._history.append(
                     {
-                        "role": "tool",
-                        "tool_name": res.name,
-                        "content": json.dumps(res.response, ensure_ascii=False),
+                        "role": "assistant",
+                        "content": tamil_to_tanglish(content),
+                        "tool_calls": msg.get("tool_calls"),
                     }
                 )
+                responses = await self._dispatch_tool_calls(tool_calls)
+                for res in responses:
+                    if outcomes is not None:
+                        outcomes.record(res.name, res.response)
+                    self._history.append(
+                        {
+                            "role": "tool",
+                            "tool_name": res.name,
+                            "content": json.dumps(res.response, ensure_ascii=False),
+                        }
+                    )
+            else:
+                text, spoken, ttfa, usage = await self._stream_ollama_reply(epoch, turn_start)
+                if text:
+                    self._history.append({"role": "assistant", "content": tamil_to_tanglish(text)})
+                return text, spoken, ttfa, usage
 
-        # Final synthesis pass without further tool calls
-        final_msg = await self._post_ollama_chat(include_tools=False)
-        final_text = str((final_msg or {}).get("content") or "").strip()
+        final_text, spoken, ttfa, usage = await self._stream_ollama_reply(epoch, turn_start)
         if final_text:
-            self._history.append({"role": "assistant", "content": final_text})
-        return final_text
+            self._history.append({"role": "assistant", "content": tamil_to_tanglish(final_text)})
+        return final_text, spoken, ttfa, usage
+
+    def _build_ollama_messages_and_model(self) -> tuple[list[dict[str, Any]], str]:
+        messages: list[dict[str, Any]] = []
+        if self._system_instruction.strip():
+            messages.append({"role": "system", "content": self._system_instruction})
+        has_images = False
+        for m in self._history:
+            msg_copy = dict(m)
+            if "images" in msg_copy:
+                has_images = True
+            messages.append(msg_copy)
+        vlm = self._offline_cfg.ollama_vision_model.strip()
+        model = vlm if (has_images and vlm) else self._offline_cfg.ollama_model
+        return messages, model
 
     async def _post_ollama_chat(self, *, include_tools: bool) -> dict[str, Any] | None:
         base_url = self._offline_cfg.ollama_base_url.rstrip("/")
         timeout = float(self._offline_cfg.request_timeout_seconds)
-        messages: list[dict[str, Any]] = []
-        if self._system_instruction.strip():
-            messages.append({"role": "system", "content": self._system_instruction})
-        messages.extend(self._history)
+        messages, model = self._build_ollama_messages_and_model()
 
         body: dict[str, Any] = {
-            "model": self._offline_cfg.ollama_model,
+            "model": model,
             "stream": False,
             "keep_alive": "10m",
+            "options": {"temperature": grounding_temperature(self._settings.brain.grounding_mode)},
             "messages": messages,
         }
         if include_tools and self._ollama_tools:
@@ -699,6 +694,80 @@ class OfflineFallbackEngine(SessionEngine):
             payload = resp.json()
         msg = payload.get("message")
         return msg if isinstance(msg, dict) else {}
+
+    async def _stream_ollama_reply(
+        self, epoch: int, turn_start: float
+    ) -> tuple[str, bool, float | None, dict[str, int | None]]:
+        if not self._offline_cfg.stream_sentences:
+            msg = await self._post_ollama_chat(include_tools=False)
+            return str((msg or {}).get("content") or "").strip(), False, None, {}
+
+        base_url = self._offline_cfg.ollama_base_url.rstrip("/")
+        timeout = float(self._offline_cfg.request_timeout_seconds)
+        messages, model = self._build_ollama_messages_and_model()
+        body: dict[str, Any] = {
+            "model": model,
+            "stream": True,
+            "keep_alive": "10m",
+            "options": {"temperature": grounding_temperature(self._settings.brain.grounding_mode)},
+            "messages": messages,
+        }
+
+        full_parts: list[str] = []
+        pending_buf = ""
+        first_ttfa: float | None = None
+        spoke_any = False
+        usage: dict[str, int | None] = {}
+
+        async with (
+            self._http_factory(timeout) as client,
+            client.stream("POST", f"{base_url}/api/chat", json=body) as resp,
+        ):
+            resp.raise_for_status()
+            async for raw_line in resp.aiter_lines():
+                if not self._connected or self._suppressed_epoch == epoch:
+                    break
+                line = raw_line.strip()
+                if not line:
+                    continue
+                try:
+                    chunk_obj = json.loads(line)
+                except json.JSONDecodeError as exc:
+                    logger.debug("offline_stream_bad_json", error=str(exc))
+                    continue
+                if not isinstance(chunk_obj, dict):
+                    continue
+                msg_obj = chunk_obj.get("message")
+                delta = str(msg_obj.get("content") or "") if isinstance(msg_obj, dict) else ""
+                if delta:
+                    full_parts.append(delta)
+                    pending_buf += delta
+                    sentences, pending_buf = pop_complete_sentences(pending_buf, flush=False)
+                    for sentence in sentences:
+                        ttfa = await self._speak_sentence(sentence, epoch, turn_start)
+                        if ttfa is not None:
+                            spoke_any = True
+                            if first_ttfa is None:
+                                first_ttfa = ttfa
+                if chunk_obj.get("done"):
+                    p_cnt = chunk_obj.get("prompt_eval_count")
+                    r_cnt = chunk_obj.get("eval_count")
+                    if p_cnt is not None or r_cnt is not None:
+                        usage = {
+                            "prompt": int(p_cnt or 0),
+                            "response": int(r_cnt or 0),
+                            "total": int(p_cnt or 0) + int(r_cnt or 0),
+                        }
+
+        tail_sentences, _ = pop_complete_sentences(pending_buf, flush=True)
+        for sentence in tail_sentences:
+            ttfa = await self._speak_sentence(sentence, epoch, turn_start)
+            if ttfa is not None:
+                spoke_any = True
+                if first_ttfa is None:
+                    first_ttfa = ttfa
+
+        return "".join(full_parts).strip(), spoke_any, first_ttfa, usage
 
     async def _dispatch_tool_calls(self, calls: list[ToolCallPayload]) -> list[ToolResultPayload]:
         if self._tool_call_callback is None:
@@ -742,8 +811,32 @@ class OfflineFallbackEngine(SessionEngine):
     def _trim_history(self) -> None:
         max_msgs = max(4, int(self._offline_cfg.max_history_turns) * 2)
         if len(self._history) > max_msgs:
-            self._history = self._history[-max_msgs:]
+            tail = self._history[-max_msgs:]
+            for m in self._history[:-max_msgs]:
+                m.pop("images", None)
+            self._history = tail
 
     async def _emit_event(self, event: Any) -> None:
         if self._event_bus is not None:
             await self._event_bus.publish(event)
+
+
+__all__ = [
+    "KOKORO_MODEL_FILENAME",
+    "KOKORO_VOICES_FILENAME",
+    "AutoLocalSTTBackend",
+    "AutoLocalTTSBackend",
+    "KokoroOnnxTTSBackend",
+    "LocalSTTBackend",
+    "LocalTTSBackend",
+    "OfflineFallbackEngine",
+    "PersistentWinRtTTSWorker",
+    "WindowsSapiSTTBackend",
+    "WindowsSapiTTSBackend",
+    "_clean_tts_text",
+    "_decode_sapi_tts_output",
+    "list_local_ollama_models",
+    "pcm16_to_wav_bytes",
+    "pop_complete_sentences",
+    "select_sapi_voice",
+]

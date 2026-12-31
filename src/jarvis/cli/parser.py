@@ -67,6 +67,8 @@ CONTROL_GROUPS: tuple[str, ...] = (
     "rag",
     "vision",
     "logs",
+    "telegram",
+    "audio",
 )
 
 
@@ -580,6 +582,48 @@ def register_control_subparsers(
     )
     p_lt.add_argument("--q", default="")
     _add_action(s_log, "env", "Show live environment diagnostic checks.")
+
+    # 26. telegram
+    p_tg = _add_group(
+        "telegram",
+        "Manage always-on Telegram Bot gateway, token storage & phone pairing.",
+    )
+    s_tg = p_tg.add_subparsers(dest="cli_action", required=True)
+    _add_action(s_tg, "status", "Show Telegram gateway running state & paired phones.")
+    _add_action(s_tg, "pair", "Generate a 6-digit one-time pairing code for Telegram.")
+    _add_action(s_tg, "enable", "Enable and start the Telegram Bot polling gateway.")
+    _add_action(s_tg, "disable", "Disable the Telegram Bot polling gateway.")
+    _add_action(s_tg, "unpair", "Revoke all paired Telegram user/chat IDs.")
+    p_tgt = _add_action(s_tg, "set-token", "Store encrypted TELEGRAM_BOT_TOKEN.")
+    p_tgt.add_argument("token")
+
+    # 27. audio
+    p_aud = _add_group(
+        "audio",
+        "Manage System Audio vs. Bluetooth Earbuds mode (OnePlus Nord Buds 4 Pro) and tests.",
+    )
+    s_aud = p_aud.add_subparsers(dest="cli_action", required=True)
+    _add_action(s_aud, "status", "Show active audio mode, route, and earbuds connection status.")
+    _add_action(s_aud, "earbuds", "Detect paired/connected Bluetooth earbuds and endpoints.")
+    p_am = _add_action(s_aud, "mode", "Switch between 'system' and 'earbuds' mode.")
+    p_am.add_argument("mode", choices=["system", "earbuds"])
+    p_am.add_argument("--device", default="", help="Optional target Bluetooth earbuds name.")
+    p_tm = _add_action(s_aud, "test-mic", "Record a 1s sample and report mic RMS/peak.")
+    p_tm.add_argument("--device", default="", help="Optional mic index or name.")
+    p_ts = _add_action(s_aud, "test-speaker", "Play a gentle test chime on the chosen speaker.")
+    p_ts.add_argument("--device", default="", help="Optional speaker index or name.")
+    _add_action(
+        s_aud,
+        "connect-mic",
+        "Activate Windows Hands-Free earbuds mic (HFP) and rescan audio devices.",
+    )
+    p_emm = _add_action(
+        s_aud,
+        "mic-mode",
+        "Switch earbuds listening mode ('always_on' or 'push_to_talk').",
+    )
+    p_emm.add_argument("mic_mode", choices=["always_on", "push_to_talk"])
+    _add_action(s_aud, "ptt", "Trigger one earbuds tap-to-talk listening turn.")
 
     return registered
 

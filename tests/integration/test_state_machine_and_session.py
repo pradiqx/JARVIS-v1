@@ -388,6 +388,7 @@ async def test_session_manager_triggers_timer_chimes_and_confirmation_cue(
 
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.web.safety_preset = "balanced"
     settings.tools.productivity_poll_seconds = 0.1
     settings.tools.enable_windows_toasts = True
 
@@ -414,8 +415,9 @@ async def test_session_manager_triggers_timer_chimes_and_confirmation_cue(
         text_only=True,
     )
 
-    assert len(mgr.tool_registry.list_tools()) == 51
+    assert len(mgr.tool_registry.list_tools()) == 52
     for expected in (
+        "read_screen_text",
         "web_search",
         "read_text_file",
         "clipboard",

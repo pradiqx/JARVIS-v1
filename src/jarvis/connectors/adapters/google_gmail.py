@@ -18,11 +18,13 @@ from jarvis.connectors.adapters._common import (
     _google_request,
     _resolve_gmail_transport,
     _validate_download_filename_and_path,
+    format_google_api_error,
     resolve_http_factory,
     write_bytes_async,
 )
 from jarvis.connectors.gmail_imap import ImapSmtpGmailBackend
 from jarvis.connectors.oauth import GoogleOAuthManager
+from jarvis.core.errors import classify_error
 from jarvis.security.tiers import RiskTier
 from jarvis.tools.base import BaseTool, ToolResult
 from jarvis.tools.base import sanitize_untrusted_text as escape_delimiter_tags
@@ -87,7 +89,7 @@ class GmailListTool(BaseTool):
                 )
                 if list_resp.status_code >= 400:
                     return ToolResult(
-                        success=False, error=f"Gmail API returned HTTP {list_resp.status_code}."
+                        success=False, error=format_google_api_error("Gmail", list_resp)
                     )
                 msg_refs = (list_resp.json().get("messages") or [])[: args.max_results]
                 messages: list[dict[str, Any]] = []
@@ -113,7 +115,9 @@ class GmailListTool(BaseTool):
                 data={"count": len(messages), "transport": "oauth", "messages": messages},
             )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False, error=classify_error(exc, service="Gmail").format_with_hint()
+            )
 
 
 class GmailReadArgs(BaseModel):
@@ -199,7 +203,7 @@ class GmailReadTool(BaseTool):
                 )
                 if resp.status_code >= 400:
                     return ToolResult(
-                        success=False, error=f"Gmail read returned HTTP {resp.status_code}."
+                        success=False, error=format_google_api_error("Gmail", resp)
                     )
                 detail = _format_rest_message_detail(resp.json(), full_body=True)
                 if args.include_thread and detail.get("thread_id"):
@@ -240,7 +244,7 @@ class GmailReadTool(BaseTool):
                     if att_resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Gmail attachment failed (HTTP {att_resp.status_code}).",
+                            error=format_google_api_error("Gmail Attachment", att_resp),
                         )
                     raw = _decode_b64url(str(att_resp.json().get("data") or ""))
                     out_path = await self._write_bytes_async(save_to, raw)
@@ -252,7 +256,9 @@ class GmailReadTool(BaseTool):
             detail["transport"] = "oauth"
             return ToolResult(success=True, data=detail)
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False, error=classify_error(exc, service="Gmail").format_with_hint()
+            )
 
     @staticmethod
     async def _write_bytes_async(raw_path: str, data: bytes) -> Path:
@@ -340,14 +346,16 @@ class GmailSendTool(BaseTool):
                 )
             if resp.status_code >= 400:
                 return ToolResult(
-                    success=False, error=f"Gmail send returned HTTP {resp.status_code}."
+                    success=False, error=format_google_api_error("Gmail Send", resp)
                 )
             return ToolResult(
                 success=True,
                 data={"id": resp.json().get("id"), "sent": True, "transport": "oauth"},
             )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False, error=classify_error(exc, service="Gmail").format_with_hint()
+            )
 
 
 class GmailDraftArgs(BaseModel):
@@ -452,7 +460,7 @@ class GmailDraftTool(BaseTool):
                     if l_resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Gmail drafts list returned HTTP {l_resp.status_code}.",
+                            error=format_google_api_error("Gmail Drafts", l_resp),
                         )
                     items: list[dict[str, Any]] = []
                     for ref in (l_resp.json().get("drafts") or [])[: args.max_results]:
@@ -478,7 +486,7 @@ class GmailDraftTool(BaseTool):
                     if g_resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Gmail draft get returned HTTP {g_resp.status_code}.",
+                            error=format_google_api_error("Gmail Draft", g_resp),
                         )
                     msg_info = _format_rest_message_detail(
                         g_resp.json().get("message") or {}, full_body=True
@@ -505,7 +513,7 @@ class GmailDraftTool(BaseTool):
                     if s_resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Gmail draft save returned HTTP {s_resp.status_code}.",
+                            error=format_google_api_error("Gmail Draft Save", s_resp),
                         )
                     return ToolResult(
                         success=True,
@@ -526,7 +534,7 @@ class GmailDraftTool(BaseTool):
                     if snd.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Gmail draft send returned HTTP {snd.status_code}.",
+                            error=format_google_api_error("Gmail Draft Send", snd),
                         )
                     return ToolResult(
                         success=True,
@@ -542,14 +550,16 @@ class GmailDraftTool(BaseTool):
                 if d_del.status_code >= 400:
                     return ToolResult(
                         success=False,
-                        error=f"Gmail draft delete returned HTTP {d_del.status_code}.",
+                        error=format_google_api_error("Gmail Draft Delete", d_del),
                     )
                 return ToolResult(
                     success=True,
                     data={"draft_id": args.draft_id.strip(), "deleted": True, "transport": "oauth"},
                 )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False, error=classify_error(exc, service="Gmail").format_with_hint()
+            )
 
 
 class GmailModifyArgs(BaseModel):
@@ -658,14 +668,16 @@ class GmailModifyTool(BaseTool):
                     )
             if resp.status_code >= 400:
                 return ToolResult(
-                    success=False, error=f"Gmail modify returned HTTP {resp.status_code}."
+                    success=False, error=format_google_api_error("Gmail Modify", resp)
                 )
             return ToolResult(
                 success=True,
                 data={"id": mid, "action": args.action, "updated": True, "transport": "oauth"},
             )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False, error=classify_error(exc, service="Gmail").format_with_hint()
+            )
 
     async def _resolve_label_id(
         self, client: httpx.AsyncClient, label_name: str, *, create_missing: bool

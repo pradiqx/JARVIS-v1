@@ -16,8 +16,8 @@ from jarvis.security.tiers import RiskTier
 
 logger = get_logger("jarvis.security.confirmation")
 
-ApprovalChannel = Literal["voice", "gui", "cli"]
-ResolutionChannel = Literal["voice", "gui", "cli", "timeout"]
+ApprovalChannel = Literal["voice", "gui", "cli", "telegram"]
+ResolutionChannel = Literal["voice", "gui", "cli", "telegram", "timeout"]
 
 _AFFIRMATIVE_WORDS = frozenset(
     {"yes", "yeah", "yep", "approve", "approved", "confirm", "aama", "seri"}

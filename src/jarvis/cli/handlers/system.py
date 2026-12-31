@@ -98,6 +98,7 @@ class SystemHandlersMixin(DispatcherMixinBase):
                     "Language / Register",
                     f"{state.get('language_mode')} / {state.get('persona_register')}",
                 ),
+                ("Gemini Safety Mode", state.get("gemini_safety_mode", "off")),
                 ("Thinking Level", state.get("thinking_level")),
                 ("Last TTFA", f"{state.get('ttfa_ms')} ms" if state.get("ttfa_ms") else "n/a"),
                 ("Incognito", state.get("incognito")),

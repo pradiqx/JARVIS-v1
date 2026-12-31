@@ -549,6 +549,89 @@ async def test_workspace_tools_oauth_tiers_and_security_rails(
     assert "Blocked" in r_ps1[0].response["error"]
 
 
+@pytest.mark.asyncio
+async def test_google_request_retries_429_503_and_surfaces_401_and_service_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from jarvis.connectors.adapters._common import _google_request, format_google_api_error
+
+    monkeypatch.setattr("jarvis.connectors.adapters._common.RETRY_BACKOFF_SECONDS", (0.0, 0.0))
+    monkeypatch.setattr("jarvis.connectors.oauth.RETRY_BACKOFF_SECONDS", (0.0, 0.0))
+
+    store = DPAPISecretStore(tmp_path / "secrets.dpapi")
+    store.set_secret("GOOGLE_OAUTH_CLIENT_ID", "cid-test")
+    store.set_secret("GOOGLE_ACCESS_TOKEN", "expired-or-live-token")
+    store.set_secret("GOOGLE_REFRESH_TOKEN", "rt-test")
+    store.set_secret("GOOGLE_TOKEN_EXPIRY", str(int(time.time()) + 3600))
+
+    calls = {"api": 0, "token": 0}
+
+    def _oauth_handler(request: httpx.Request) -> httpx.Response:
+        calls["token"] += 1
+        if calls["token"] == 1:
+            return httpx.Response(503, json={"error": "temporarily_unavailable"})
+        return httpx.Response(200, json={"access_token": "fresh-tok", "expires_in": 3600})
+
+    oauth = GoogleOAuthManager(
+        secret_store=store,
+        env_file=tmp_path / ".env",
+        http_client_factory=lambda: httpx.AsyncClient(
+            transport=httpx.MockTransport(_oauth_handler)
+        ),
+    )
+
+    # Refresh retries transient 503 and succeeds
+    new_tok = await oauth.refresh_access_token()
+    assert new_tok == "fresh-tok"
+    assert calls["token"] == 2
+
+    # API request retries 429 (honoring short Retry-After=0) then 503 then returns 200
+    def _api_handler(request: httpx.Request) -> httpx.Response:
+        calls["api"] += 1
+        if calls["api"] == 1:
+            return httpx.Response(429, headers={"Retry-After": "0"}, json={"error": "rate"})
+        if calls["api"] == 2:
+            return httpx.Response(503, json={"error": "unavailable"})
+        return httpx.Response(200, json={"ok": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_api_handler)) as client:
+        resp = await _google_request(oauth, client, "GET", "https://example.test/api")
+    assert resp.status_code == 200
+    assert calls["api"] == 3
+
+    # SERVICE_DISABLED error formats clearly with actionable hint
+    disabled_resp = httpx.Response(
+        403,
+        json={
+            "error": {
+                "message": "Gmail API has not been used in project 123.",
+                "details": [{"reason": "SERVICE_DISABLED"}],
+            }
+        },
+    )
+    msg = format_google_api_error("Gmail", disabled_resp)
+    assert "Enable the Gmail API" in msg
+
+    # 401 refresh failure surfaces clear PermissionError instead of swallowing silently
+    def _bad_refresh(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(400, json={"error": "invalid_grant", "error_description": "revoked"})
+
+    bad_oauth = GoogleOAuthManager(
+        secret_store=store,
+        env_file=tmp_path / ".env",
+        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(_bad_refresh)),
+    )
+
+    def _401_handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(401, json={"error": "unauthorized"})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_401_handler)) as client:
+        with pytest.raises(PermissionError, match="automatic refresh failed"):
+            await _google_request(bad_oauth, client, "GET", "https://example.test/api")
+
+
 # Sanity check unused symbols remain exported
 _ = (
     GmailListTool,

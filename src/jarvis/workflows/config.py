@@ -15,11 +15,20 @@ from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from jarvis.config.logging_setup import get_logger
+from jarvis.core.tanglish import tamil_to_tanglish
 from jarvis.workflows.cron import validate_cron_expression
 
 logger = get_logger("jarvis.workflows.config")
 
 _WORKFLOW_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_VOICE_CLEAN_RE = re.compile(r"[^a-z0-9\s]+")
+
+
+def normalize_voice_phrase(raw: str) -> str:
+    """Normalize Tamil/Tanglish/English speech or phrase into lowercase ASCII words."""
+    transliterated = tamil_to_tanglish(raw or "").lower()
+    cleaned = _VOICE_CLEAN_RE.sub(" ", transliterated)
+    return " ".join(cleaned.split())
 
 WorkflowEventKind = Literal[
     "battery_below",
@@ -46,9 +55,9 @@ def slugify_workflow_id(raw: str) -> str:
 
 
 class WorkflowTriggerSpec(BaseModel):
-    """Trigger definition supporting cron, interval, one-shot timestamps, and local events."""
+    """Trigger definition supporting cron, interval, one-shot, event, and voice phrases."""
 
-    type: Literal["cron", "interval", "one_shot", "event"]
+    type: Literal["cron", "interval", "one_shot", "event", "voice_phrase"]
     cron_expr: str | None = None
     interval_seconds: int | None = Field(default=None, ge=5, le=31_536_000)
     run_at_iso: str | None = None
@@ -60,6 +69,9 @@ class WorkflowTriggerSpec(BaseModel):
     filename_glob: str | None = None
     window_pattern: str | None = None
     state_target: str | None = None
+
+    voice_phrases: list[str] = Field(default_factory=list, max_length=20)
+    match_mode: Literal["contains", "exact", "starts_with"] = "contains"
 
     @model_validator(mode="after")
     def _validate_trigger_fields(self) -> WorkflowTriggerSpec:
@@ -76,6 +88,17 @@ class WorkflowTriggerSpec(BaseModel):
             datetime.fromisoformat(self.run_at_iso.strip().replace("Z", "+00:00"))
         elif self.type == "event" and self.event_kind is None:
             raise ValueError("Event trigger requires 'event_kind'.")
+        elif self.type == "voice_phrase":
+            normalized: list[str] = []
+            seen: set[str] = set()
+            for phrase in self.voice_phrases:
+                norm = normalize_voice_phrase(phrase)
+                if norm and norm not in seen:
+                    seen.add(norm)
+                    normalized.append(norm)
+            if not normalized:
+                raise ValueError("Voice trigger requires at least one non-empty phrase.")
+            self.voice_phrases = normalized
         return self
 
     def summary(self) -> str:
@@ -85,6 +108,10 @@ class WorkflowTriggerSpec(BaseModel):
             return f"every {self.interval_seconds}s"
         if self.type == "one_shot":
             return f"once: {self.run_at_iso}"
+        if self.type == "voice_phrase":
+            shown = ", ".join(f'"{p}"' for p in self.voice_phrases[:2])
+            extra = len(self.voice_phrases) - 2
+            return f"voice: {shown}" + (f" (+{extra})" if extra > 0 else "")
         detail = ""
         if self.threshold is not None:
             detail = f" ({self.threshold:g}%)"
@@ -111,6 +138,8 @@ class WorkflowStepSpec(BaseModel):
     announce_voice: bool = True
     save_as: str | None = None
     continue_on_error: bool = False
+    max_retries: int = Field(default=2, ge=0, le=5)
+    retry_backoff_seconds: float = Field(default=0.5, ge=0.0, le=10.0)
 
     @model_validator(mode="after")
     def _validate_step(self) -> WorkflowStepSpec:

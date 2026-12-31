@@ -38,10 +38,31 @@ Item {
             }
 
             StudioButton {
+                iconName: "mic"
+                text: "System"
+                variant: (jarvisBridge && jarvisBridge.audioMode === "system") ? "primary" : "secondary"
+                compact: true
+                onClicked: { if (jarvisBridge) jarvisBridge.setAudioMode("system") }
+            }
+
+            StudioButton {
+                iconName: "speaker"
+                text: "Earbuds"
+                variant: (jarvisBridge && jarvisBridge.audioMode === "earbuds") ? "primary" : "secondary"
+                compact: true
+                onClicked: { if (jarvisBridge) jarvisBridge.setAudioMode("earbuds") }
+            }
+
+            StudioButton {
                 iconName: "refresh"
                 text: "Refresh Devices"
                 compact: true
-                onClicked: { if (jarvisBridge) jarvisBridge.refreshAudioDevices() }
+                onClicked: {
+                    if (jarvisBridge) {
+                        jarvisBridge.refreshAudioDevices()
+                        jarvisBridge.refreshEarbudsState()
+                    }
+                }
             }
 
             StudioButton {
@@ -58,10 +79,14 @@ Item {
             currentIndex: root.subTab
             items: [
                 { label: "Devices & Listening", icon: "mic" },
+                { label: "Audio Devices", icon: "speaker" },
                 { label: "Language & Voices", icon: "sparkles" },
                 { label: "Advanced Tuning", icon: "sliders" }
             ]
-            onActivated: function(idx) { root.subTab = idx }
+            onActivated: function(idx) {
+                root.subTab = idx
+                if (idx === 1 && jarvisBridge) jarvisBridge.refreshEarbudsState()
+            }
         }
 
         // SUB-TAB 0: Devices & Listening Environment
@@ -391,16 +416,25 @@ Item {
         }
 
         // SUB-TAB 1: Language, Persona & Studio Voice Gallery
-        ColumnLayout {
+        // SUB-TAB 1: Dedicated Audio Devices (Bluetooth Earbuds)
+        AudioDevicesPanel {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: root.subTab === 1
+            wideLayout: root.wideLayout
+        }
+
+        // SUB-TAB 2: Language & Voice Library
+        ColumnLayout {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: root.subTab === 2
             spacing: Tokens.spaceLg
 
             StudioCard {
                 Layout.fillWidth: true
                 title: "Language & Conversation Style"
-                subtitle: "Switch smoothly between English, Tamil, or natural everyday mixed conversation."
+                subtitle: "Switch smoothly between English, Tanglish, or natural everyday mixed conversation."
                 iconName: "globe"
                 compact: true
 
@@ -418,7 +452,7 @@ Item {
                             Layout.fillWidth: true
                             spacing: Tokens.spaceSm
                             StudioButton {
-                                text: "Adaptive (EN + Tamil)"
+                                text: "Adaptive (EN + Tanglish)"
                                 variant: (jarvisBridge && jarvisBridge.languageMode === "adaptive") ? "primary" : "secondary"
                                 compact: true
                                 onClicked: { if (jarvisBridge) jarvisBridge.setLanguageMode("adaptive") }
@@ -430,7 +464,7 @@ Item {
                                 onClicked: { if (jarvisBridge) jarvisBridge.setLanguageMode("english") }
                             }
                             StudioButton {
-                                text: "Tamil"
+                                text: "Tanglish"
                                 variant: (jarvisBridge && jarvisBridge.languageMode === "tamil") ? "primary" : "secondary"
                                 compact: true
                                 onClicked: { if (jarvisBridge) jarvisBridge.setLanguageMode("tamil") }
@@ -445,6 +479,12 @@ Item {
                         Flow {
                             Layout.fillWidth: true
                             spacing: Tokens.spaceSm
+                            StudioButton {
+                                text: "Direct & Unfiltered"
+                                variant: (jarvisBridge && jarvisBridge.personaRegister === "direct") ? "primary" : "secondary"
+                                compact: true
+                                onClicked: { if (jarvisBridge) jarvisBridge.setPersonaRegister("direct") }
+                            }
                             StudioButton {
                                 text: "Warm & Polite"
                                 variant: (jarvisBridge && jarvisBridge.personaRegister === "respectful_tanglish") ? "primary" : "secondary"
@@ -484,7 +524,7 @@ Item {
                         Layout.fillWidth: true
                         leadingIcon: "search"
                         clearable: true
-                        placeholderText: "Filter voices by name, accent, or mood (e.g. calm, tamil, warm)..."
+                        placeholderText: "Filter voices by name, accent, or mood (e.g. calm, tanglish, tamil, warm)..."
                         onAccepted: {
                             if (jarvisBridge) jarvisBridge.searchVoices(text, voiceLangCombo.currentText === "All Languages" ? "" : voiceLangCombo.currentText)
                         }
@@ -594,7 +634,7 @@ Item {
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.subTab === 2
+            visible: root.subTab === 3
             clip: true
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -655,14 +695,24 @@ Item {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "Pause Before Replying (ms)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
-                            StudioField { id: silenceMsField; Layout.fillWidth: true; text: jarvisBridge ? String(jarvisBridge.vadSilenceMs) : "650" }
+                            StudioField {
+                                id: silenceMsField
+                                Layout.fillWidth: true
+                                text: jarvisBridge ? String(jarvisBridge.vadSilenceMs) : "650"
+                                validator: IntValidator { bottom: 150; top: 3000 }
+                            }
                         }
 
                         ColumnLayout {
                             Layout.fillWidth: true
                             spacing: 4
                             Text { text: "Standby Sleep Delay (seconds)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
-                            StudioField { id: standbySecField; Layout.fillWidth: true; text: jarvisBridge ? String(jarvisBridge.warmStandbySeconds) : "90" }
+                            StudioField {
+                                id: standbySecField
+                                Layout.fillWidth: true
+                                text: jarvisBridge ? String(jarvisBridge.warmStandbySeconds) : "90"
+                                validator: IntValidator { bottom: 15; top: 115 }
+                            }
                         }
 
                         ColumnLayout {
@@ -722,6 +772,7 @@ Item {
                             iconName: "check"
                             text: "Save Tuning"
                             variant: "primary"
+                            enabled: (jarvisBridge ? !jarvisBridge.actionBusy : true) && silenceMsField.acceptableInput && standbySecField.acceptableInput
                             onClicked: {
                                 if (jarvisBridge) {
                                     jarvisBridge.saveAudioVoiceSettings(
@@ -735,6 +786,184 @@ Item {
                                         toastSwitch.checked,
                                         cityField.text,
                                         hotkeyField.text
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                StudioCard {
+                    Layout.fillWidth: true
+                    title: "Local AI, Vision & Neural Voice"
+                    subtitle: "Configure offline Ollama reasoning & vision models, local voice synthesis, and natural tone."
+                    iconName: "cpu"
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.wideLayout ? 2 : 1
+                        columnSpacing: Tokens.spaceXl
+                        rowSpacing: Tokens.spaceMd
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Local Ollama Reasoning Model"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Tokens.spaceSm
+                                StudioCombo {
+                                    id: ollamaModelCombo
+                                    Layout.fillWidth: true
+                                    model: (jarvisBridge && jarvisBridge.ollamaModelsList.length > 0) ? jarvisBridge.ollamaModelsList : [(jarvisBridge ? jarvisBridge.offlineModel : "gemma3:4b")]
+                                    currentIndex: jarvisBridge ? Math.max(0, model.indexOf(jarvisBridge.offlineModel)) : 0
+                                }
+                                StudioButton {
+                                    iconName: "refresh"
+                                    text: "Refresh"
+                                    variant: "secondary"
+                                    compact: true
+                                    onClicked: { if (jarvisBridge) jarvisBridge.refreshOllamaModels() }
+                                }
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Local Vision Model (Ollama VLM)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            StudioField {
+                                id: ollamaVisionField
+                                Layout.fillWidth: true
+                                text: jarvisBridge ? jarvisBridge.offlineVisionModel : ""
+                                placeholderText: "e.g. qwen2.5vl:3b or minicpm-v"
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Offline Voice Synthesis Backend"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            StudioCombo {
+                                id: offlineTtsCombo
+                                Layout.fillWidth: true
+                                model: ["auto", "kokoro_onnx", "winrt_warm", "sapi5", "none"]
+                                currentIndex: jarvisBridge ? Math.max(0, ["auto", "kokoro_onnx", "winrt_warm", "sapi5", "none"].indexOf(jarvisBridge.offlineTtsBackend)) : 0
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Gemini Session Token Telemetry"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            Text {
+                                Layout.fillWidth: true
+                                text: jarvisBridge ? ("Last turn: " + jarvisBridge.lastTurnTokens + " tok  ·  Session: " + jarvisBridge.sessionTokens + " tok") : "Last turn: 0 tok  ·  Session: 0 tok"
+                                font.family: Tokens.monoFamily
+                                font.pixelSize: Tokens.fontSm
+                                color: Tokens.textPrimary
+                                elide: Text.ElideRight
+                            }
+                        }
+                    }
+
+                    StudioSwitch {
+                        id: affectiveSwitch
+                        label: "Enable affective dialog expression (Gemini Live preview)"
+                        checked: jarvisBridge ? jarvisBridge.affectiveDialogEnabled : false
+                        onToggled: function(v) { checked = v }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        StudioButton {
+                            iconName: "check"
+                            text: "Save AI Settings"
+                            variant: "primary"
+                            onClicked: {
+                                if (jarvisBridge) {
+                                    jarvisBridge.saveOfflineAiSettings(
+                                        ollamaModelCombo.currentText,
+                                        ollamaVisionField.text,
+                                        offlineTtsCombo.currentText,
+                                        affectiveSwitch.checked
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle { Layout.fillWidth: true; height: 1; color: Tokens.border }
+
+                    GridLayout {
+                        Layout.fillWidth: true
+                        columns: root.wideLayout ? 2 : 1
+                        columnSpacing: Tokens.spaceXl
+                        rowSpacing: Tokens.spaceMd
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Gemini API Content Filter"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            StudioCombo {
+                                id: geminiSafetyCombo
+                                Layout.fillWidth: true
+                                model: ["off", "relaxed", "default"]
+                                currentIndex: jarvisBridge ? Math.max(0, ["off", "relaxed", "default"].indexOf(jarvisBridge.geminiSafetyMode)) : 0
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "Applies to Gemini text calls (memory/summaries); Gemini Live WebSockets reject safetySettings in setup. For zero cloud filtering, run an uncensored Ollama model locally (e.g. ollama pull dolphin3)."
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.font2Xs
+                                color: Tokens.textMuted
+                                wrapMode: Text.WordWrap
+                            }
+                            Text { text: "Grounding Mode (Anti-Hallucination)"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            StudioCombo {
+                                id: groundingModeCombo
+                                Layout.fillWidth: true
+                                model: ["strict", "balanced", "creative"]
+                                currentIndex: jarvisBridge ? Math.max(0, ["strict", "balanced", "creative"].indexOf(jarvisBridge.groundingMode)) : 0
+                                onActivated: { if (jarvisBridge) jarvisBridge.setGroundingMode(currentText) }
+                            }
+                            Text {
+                                Layout.fillWidth: true
+                                text: "strict = temp 0.0, verifies claimed actions against real tool outcomes & cites sources."
+                                font.family: Tokens.fontFamily
+                                font.pixelSize: Tokens.font2Xs
+                                color: Tokens.textMuted
+                                wrapMode: Text.WordWrap
+                            }
+                        }
+
+                        ColumnLayout {
+                            Layout.fillWidth: true
+                            spacing: 4
+                            Text { text: "Custom System Instructions"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary }
+                            StudioTextArea {
+                                id: customInstrArea
+                                Layout.fillWidth: true
+                                minHeight: 88
+                                text: jarvisBridge ? jarvisBridge.customInstructions : ""
+                                placeholderText: "Optional rules appended to every cloud & offline prompt (e.g. 'Skip pleasantries. Give complete code first.')"
+                            }
+                        }
+                    }
+
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Item { Layout.fillWidth: true }
+                        StudioButton {
+                            iconName: "check"
+                            text: "Save Filter & Instructions"
+                            variant: "secondary"
+                            onClicked: {
+                                if (jarvisBridge) {
+                                    jarvisBridge.saveResponseSafetySettings(
+                                        geminiSafetyCombo.currentText,
+                                        customInstrArea.text
                                     )
                                 }
                             }

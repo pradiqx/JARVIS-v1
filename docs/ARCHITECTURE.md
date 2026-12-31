@@ -60,3 +60,12 @@ JARVIS is structured as a `src/`-layout Python 3.11+ package (`jarvis`) paired w
 1. **Settings Precedence**: `config/default_config.yaml` and `config/security_policy.yaml` provide defaults -> merged with `data/user_settings.yaml` -> overridden by `.env` and Windows DPAPI (`data/secrets.dpapi`) -> overridden by OS environment variables for non-`GEMINI_API_KEY` settings (`.env` takes precedence over OS env for `GEMINI_API_KEY`).
 2. **Cache Anchoring**: `JarvisSettings.configure_cache_environment()` anchors `HF_HOME`, `TORCH_HOME`, `FASTEMBED_CACHE_PATH`, and `OPENWAKEWORD_CACHE_DIR` under `.cache/` inside `JARVIS_HOME`.
 3. **Runtime Isolation**: User databases (`data/jarvis_memory.db`), encrypted secrets (`data/secrets.dpapi`), workflow definitions (`data/workflows.json`), connector/plugin/MCP states, and logs (`data/logs/jarvis.log`) remain strictly inside gitignored `data/`.
+
+## Inches 26–30 Additions
+
+- `jarvis/brain/offline_tts.py`: Local TTS backend router (`auto`, `kokoro_onnx`, `winrt_warm`, `sapi5`, `none`) with Tamil Unicode delegation.
+- `jarvis/connectors/telegram_gateway.py`: Always-on Telegram Bot long-polling service (`TelegramGatewayService`), 6-digit pairing & interactive confirmation callbacks.
+- `jarvis/tools/builtin/winrt_ocr.py`: Privacy-guarded Tier-1 `read_screen_text` tool backed by `Windows.Media.Ocr`.
+- `jarvis/rag/`: AST code symbol extractors, `.pptx` / image OCR extractors, and debounced `watched_folders` background sync.
+- `jarvis/native_app/qml/`: Added `MiniOrbWindow.qml`, `RichResultCard.qml`, and `OnboardingWizardModal.qml`; default Windows shortcuts & HKCU autostart target `pythonw.exe -m jarvis.main --app`.
+- `scripts/bootstrap_windows.ps1` & `scripts/installer.iss`: WDAC-safe automated setup and Inno Setup installer.

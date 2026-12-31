@@ -125,6 +125,7 @@ from jarvis.tools.builtin.web_tools import (
     WebSearchTool,
     validate_public_http_url_syntax,
 )
+from jarvis.tools.builtin.winrt_ocr import ReadScreenTextTool, WinRtOcrBackend
 from jarvis.tools.builtin.workflows_tool import ManageWorkflowsArgs, ManageWorkflowsTool
 
 if TYPE_CHECKING:
@@ -154,6 +155,7 @@ def register_default_tools(
     media_backend: MediaBackend | None = None,
     office_backend: OfficeBackend | None = None,
     browser_backend: BrowserBackend | None = None,
+    ocr_backend: WinRtOcrBackend | None = None,
     workflow_engine: WorkflowEngine | None = None,
     rag_manager: RagWorkspaceManager | None = None,
 ) -> ProductivityStore:
@@ -178,6 +180,12 @@ def register_default_tools(
         blocked_patterns=settings.vision.blocked_window_patterns
     )
     cdp_backend = browser_backend or BrowserSessionManager(settings)
+    screen_ocr_backend = ocr_backend or WinRtOcrBackend()
+    screen_cap_backend = (
+        screen_vision_controller._backend
+        if screen_vision_controller is not None
+        else WindowsScreenCaptureBackend()
+    )
 
     defaults = [
         EnterSleepModeTool(on_sleep_requested=on_sleep_requested),
@@ -222,6 +230,11 @@ def register_default_tools(
         ExplorerBridgeTool(backend=exp_backend),
         MediaControlTool(backend=med_backend),
         OfficeBridgeTool(backend=off_backend),
+        ReadScreenTextTool(
+            capture_backend=screen_cap_backend,
+            ocr_backend=screen_ocr_backend,
+            vision_config=settings.vision,
+        ),
         *build_browser_tools(cdp_backend),
     ]
     if memory_manager is not None:
@@ -313,6 +326,7 @@ __all__ = [
     "ProductivityStore",
     "RagSearchTool",
     "RawCapture",
+    "ReadScreenTextTool",
     "ReadTextFileTool",
     "RecallMemoryTool",
     "RememberFactTool",
@@ -338,6 +352,7 @@ __all__ = [
     "UIInfo",
     "UIInspectionResult",
     "WebSearchTool",
+    "WinRtOcrBackend",
     "WindowBounds",
     "WindowsAppLauncherBackend",
     "WindowsClipboardBackend",

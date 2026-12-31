@@ -47,7 +47,21 @@ Item {
                 iconName: "shield"
                 text: "Privacy Emergency Stop"
                 variant: "danger"
-                onClicked: { if (jarvisBridge) jarvisBridge.runPanicPrivacyLockdown() }
+                onClicked: {
+                    if (!jarvisBridge) return
+                    var win = root.Window.window
+                    if (win && typeof win.confirmUiAction === "function") {
+                        win.confirmUiAction(
+                            "Activate Privacy Emergency Stop?",
+                            "This immediately disables screen vision, enables Private Mode, and mutes the microphone.",
+                            "Stop Now",
+                            true,
+                            function() { jarvisBridge.runPanicPrivacyLockdown() }
+                        )
+                    } else {
+                        jarvisBridge.runPanicPrivacyLockdown()
+                    }
+                }
             }
         }
 
@@ -69,7 +83,7 @@ Item {
                     model: [
                         { id: "strict", title: "Cautious", desc: "Always asks before opening apps, websites, files, or sending messages." },
                         { id: "balanced", title: "Balanced (Recommended)", desc: "Reads & lookups run smoothly; writes, sends, and deletes always ask." },
-                        { id: "autonomous", title: "Streamlined", desc: "Runs routine local helpers smoothly while guarding sends, deletes, and power." }
+                        { id: "autonomous", title: "Autonomous (Low-Friction)", desc: "Auto-runs local Tier-2 PC/file/shell/UI/browser/vision actions; guards deletes, power & .env." }
                     ]
                     delegate: Rectangle {
                         required property var modelData
@@ -90,7 +104,7 @@ Item {
                             spacing: 4
                             RowLayout {
                                 Layout.fillWidth: true
-                                Text { Layout.fillWidth: true; text: modelData.title; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSm; font.weight: Font.DemiBold; color: active ? Tokens.accent : Tokens.textPrimary }
+                                Text { Layout.fillWidth: true; Layout.minimumWidth: 0; elide: Text.ElideRight; text: modelData.title; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSm; font.weight: Font.DemiBold; color: active ? Tokens.accent : Tokens.textPrimary }
                                 StudioBadge { visible: active; text: "Active"; tone: "accent" }
                             }
                             Text { Layout.fillWidth: true; text: modelData.desc; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textSecondary; wrapMode: Text.WordWrap }
@@ -106,16 +120,31 @@ Item {
             }
         }
 
-        StudioSegmentedBar {
-            Layout.alignment: Qt.AlignLeft
-            currentIndex: root.subTab
-            items: [
-                { label: "Personal Memory", icon: "sparkles", badge: jarvisBridge ? jarvisBridge.memoryFactsModel.count : 0 },
-                { label: "Keys & Guardrails", icon: "key", badge: jarvisBridge ? jarvisBridge.secretsModel.count : 0 },
-                { label: "Activity Audit", icon: "activity" },
-                { label: "Setup & Readiness", icon: "check" }
-            ]
-            onActivated: function(idx) { root.subTab = idx }
+        Flickable {
+            Layout.fillWidth: true
+            Layout.preferredHeight: segBar.implicitHeight
+            Layout.minimumWidth: 0
+            clip: true
+            contentWidth: segBar.implicitWidth
+            contentHeight: segBar.implicitHeight
+            flickableDirection: Flickable.HorizontalFlick
+            boundsBehavior: Flickable.StopAtBounds
+
+            StudioSegmentedBar {
+                id: segBar
+                currentIndex: root.subTab
+                items: [
+                    { label: "Memory", icon: "sparkles", badge: jarvisBridge ? jarvisBridge.memoryFactsModel.count : 0 },
+                    { label: "Action Tiers", icon: "sliders", badge: jarvisBridge ? jarvisBridge.customTierOverrideCount : 0 },
+                    { label: "Keys & Rules", icon: "key", badge: jarvisBridge ? jarvisBridge.secretsModel.count : 0 },
+                    { label: "Audit", icon: "activity" },
+                    { label: "Readiness", icon: "check" }
+                ]
+                onActivated: function(idx) {
+                    root.subTab = idx
+                    if (jarvisBridge) jarvisBridge.notifySubTabChanged(idx)
+                }
+            }
         }
 
         // SUB-TAB 0: Personal Memory Manager + Semantic Search
@@ -195,12 +224,24 @@ Item {
                             text: "Save Fact"
                             variant: "primary"
                             compact: true
+                            enabled: jarvisBridge ? (!jarvisBridge.actionBusy && factKey.text.trim().length > 0 && factVal.text.trim().length > 0) : false
                             onClicked: {
                                 if (jarvisBridge && factKey.text.trim().length > 0 && factVal.text.trim().length > 0) {
                                     jarvisBridge.rememberFact(factCat.currentText, factKey.text, factVal.text)
-                                    factKey.text = ""
-                                    factVal.text = ""
                                 }
+                            }
+                        }
+                    }
+
+                    Connections {
+                        target: jarvisBridge ? jarvisBridge : null
+                        function onFormCleared(formId) {
+                            if (formId === "fact_form") {
+                                factKey.text = ""
+                                factVal.text = ""
+                            } else if (formId === "dpapi_secret") {
+                                secKeyName.text = ""
+                                secKeyVal.text = ""
                             }
                         }
                     }
@@ -276,11 +317,20 @@ Item {
             }
         }
 
-        // SUB-TAB 1: DPAPI Secrets, Guardrails & Per-Tool Permission Overrides
+        // SUB-TAB 1: Dedicated Action Tiers Manager
+        ActionTiersPanel {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            Layout.minimumWidth: 0
+            Layout.preferredWidth: 0
+            visible: root.subTab === 1
+        }
+
+        // SUB-TAB 2: DPAPI Secrets & Guardrails
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.subTab === 1
+            visible: root.subTab === 2
             clip: true
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
@@ -305,11 +355,10 @@ Item {
                             text: "Store Encrypted"
                             variant: "primary"
                             compact: true
+                            enabled: jarvisBridge ? (!jarvisBridge.actionBusy && secKeyName.text.trim().length > 0 && secKeyVal.text.trim().length > 0) : false
                             onClicked: {
                                 if (jarvisBridge) {
                                     jarvisBridge.saveDpapiSecret(secKeyName.text, secKeyVal.text)
-                                    secKeyName.text = ""
-                                    secKeyVal.text = ""
                                 }
                             }
                         }
@@ -335,7 +384,28 @@ Item {
                                 anchors.fill: parent
                                 anchors.margins: 8
                                 Text { Layout.fillWidth: true; text: key + " — " + sourceLabel; font.family: Tokens.monoFamily; font.pixelSize: Tokens.fontXs; color: Tokens.textPrimary }
-                                StudioButton { iconName: "trash"; text: "Remove"; variant: "soft_danger"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.deleteDpapiSecret(key) } }
+                                StudioButton {
+                                    iconName: "trash"
+                                    text: "Remove"
+                                    variant: "soft_danger"
+                                    compact: true
+                                    onClicked: {
+                                        if (!jarvisBridge) return
+                                        var win = root.Window.window
+                                        var k = key
+                                        if (win && typeof win.confirmUiAction === "function") {
+                                            win.confirmUiAction(
+                                                "Remove encrypted key '" + k + "'?",
+                                                "This permanently deletes the DPAPI-encrypted secret from this Windows profile.",
+                                                "Remove Key",
+                                                true,
+                                                function() { jarvisBridge.deleteDpapiSecret(k) }
+                                            )
+                                        } else {
+                                            jarvisBridge.deleteDpapiSecret(k)
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -343,18 +413,15 @@ Item {
 
                 StudioCard {
                     Layout.fillWidth: true
-                    title: "Folder, Shell & Tool Guardrails"
-                    subtitle: "Manage allowed workspace roots, blocked patterns, timeouts, and per-tool approval tiers."
+                    title: "Folder, Shell & Runtime Guardrails"
+                    subtitle: "Manage allowed workspace roots, blocked paths, shell patterns, timeouts, and vision opt-in."
                     iconName: "shield"
-
-                    headerActions: [
-                        StudioButton { text: "Reset Tool Tiers"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.resetAllToolTiers() } }
-                    ]
 
                     RowLayout {
                         Layout.fillWidth: true
                         spacing: Tokens.spaceSm
                         Text { text: "Allowed Workspace Folders"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSm; font.weight: Font.DemiBold; color: Tokens.textPrimary; Layout.fillWidth: true }
+                        StudioButton { iconName: "home"; text: "Allow Home (~)"; compact: true; variant: "secondary"; onClicked: { if (jarvisBridge) jarvisBridge.allowUserHomeRoot() } }
                         StudioButton { iconName: "folder"; text: "Add Folder..."; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.addAllowedRootNative() } }
                     }
 
@@ -512,6 +579,7 @@ Item {
                                 id: confirmTimeoutField
                                 Layout.fillWidth: true
                                 text: jarvisBridge ? String(jarvisBridge.confirmationTimeout) : "30"
+                                validator: IntValidator { bottom: 10; top: 120 }
                             }
                         }
 
@@ -537,6 +605,7 @@ Item {
                             text: "Save Guardrails"
                             variant: "primary"
                             compact: true
+                            enabled: (jarvisBridge ? !jarvisBridge.actionBusy : true) && confirmTimeoutField.acceptableInput
                             onClicked: {
                                 if (jarvisBridge) {
                                     jarvisBridge.saveSecurityGuardrails(
@@ -548,87 +617,15 @@ Item {
                             }
                         }
                     }
-
-                    Rectangle { Layout.fillWidth: true; height: 1; color: Tokens.border }
-
-                    // Per-Tool Permission Tier Overrides
-                    ColumnLayout {
-                        Layout.fillWidth: true
-                        spacing: 6
-
-                        RowLayout {
-                            Layout.fillWidth: true
-                            spacing: Tokens.spaceSm
-                            Text { Layout.fillWidth: true; text: "Per-Tool Permission Overrides"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.fontSm; font.weight: Font.DemiBold; color: Tokens.textPrimary }
-                            StudioField {
-                                id: toolTierSearch
-                                Layout.preferredWidth: 240
-                                leadingIcon: "search"
-                                clearable: true
-                                placeholderText: "Filter tools..."
-                                onTextChanged: { if (jarvisBridge) jarvisBridge.searchTools(text) }
-                            }
-                        }
-
-                        ListView {
-                            id: toolTierList
-                            Layout.fillWidth: true
-                            implicitHeight: Math.min(200, Math.max(44, count * 46))
-                            clip: true
-                            spacing: 4
-                            model: jarvisBridge ? jarvisBridge.toolsModel : null
-                            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 6 }
-
-                            delegate: Rectangle {
-                                required property string name
-                                required property string description
-                                required property string riskTier
-                                required property string tierOverride
-                                width: toolTierList.width
-                                height: 42
-                                radius: Tokens.radiusSm
-                                color: Tokens.bgSubtle
-                                border.width: 1
-                                border.color: tierOverride.length > 0 ? Tokens.accentBorder : Tokens.border
-
-                                RowLayout {
-                                    anchors.fill: parent
-                                    anchors.margins: 6
-                                    spacing: 8
-
-                                    ColumnLayout {
-                                        Layout.fillWidth: true
-                                        spacing: 0
-                                        Text { Layout.fillWidth: true; text: name; font.family: Tokens.monoFamily; font.pixelSize: Tokens.fontXs; font.weight: Font.Medium; color: Tokens.textPrimary; elide: Text.ElideRight }
-                                        Text { Layout.fillWidth: true; text: "Default: " + riskTier + " — " + description; font.family: Tokens.fontFamily; font.pixelSize: Tokens.font2Xs; color: Tokens.textMuted; elide: Text.ElideRight }
-                                    }
-
-                                    StudioCombo {
-                                        implicitWidth: 120
-                                        model: ["default", "safe", "confirm", "restricted", "disabled"]
-                                        currentIndex: tierOverride.length > 0
-                                            ? Math.max(0, ["default", "safe", "confirm", "restricted", "disabled"].indexOf(tierOverride))
-                                            : 0
-                                        onActivated: function(idx) {
-                                            if (jarvisBridge) {
-                                                var chosen = ["default", "safe", "confirm", "restricted", "disabled"][idx]
-                                                jarvisBridge.setToolTierOverride(name, chosen === "default" ? "" : chosen)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
 
-        // SUB-TAB 2: Full-Height Activity Audit Log
+        // SUB-TAB 3: Full-Height Activity Audit Log
         StudioCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.subTab === 2
+            visible: root.subTab === 3
             title: "Activity & Approval History"
             subtitle: jarvisBridge ? jarvisBridge.auditSummaryText : ""
             iconName: "activity"
@@ -647,6 +644,20 @@ Item {
                 StudioCombo { id: auditTier; implicitWidth: 130; model: ["All Tiers", "safe", "confirm", "restricted"] }
                 StudioButton { iconName: "search"; text: "Filter"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.searchAudit(auditQ.text, auditTier.currentText === "All Tiers" ? "" : auditTier.currentText, "") } }
                 StudioButton { iconName: "download"; text: "Export CSV..."; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.exportAuditCsvNative() } }
+            }
+
+            // Responsive 24h Audit Activity Canvas Sparkline
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 4
+                Text { text: "24h Action Activity"; font.family: Tokens.fontFamily; font.pixelSize: Tokens.font2Xs; color: Tokens.textMuted }
+                StudioSparkline {
+                    Layout.fillWidth: true
+                    height: 24
+                    values: jarvisBridge ? jarvisBridge.hourlyAuditCounts : []
+                    maxValue: 8
+                    barColor: Tokens.accent
+                }
             }
 
             ListView {
@@ -682,11 +693,11 @@ Item {
             }
         }
 
-        // SUB-TAB 3: Windows Setup & Readiness
+        // SUB-TAB 4: Windows Setup & Readiness
         StudioCard {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: root.subTab === 3
+            visible: root.subTab === 4
             title: "Windows Launch & Readiness"
             iconName: "check"
 
@@ -699,6 +710,7 @@ Item {
                     onToggled: function(v) { if (jarvisBridge) jarvisBridge.toggleWindowsAutostart(v) }
                 }
                 Item { Layout.fillWidth: true }
+                StudioButton { iconName: "sparkles"; text: "Setup Wizard"; variant: "secondary"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.openOnboardingWizard() } }
                 StudioButton { iconName: "plus"; text: "Create Desktop Shortcut"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.installWindowsShortcuts() } }
                 StudioButton {
                     visible: jarvisBridge ? !jarvisBridge.onboardingCompleted : false
@@ -706,7 +718,7 @@ Item {
                     text: "Complete Onboarding"
                     variant: "primary"
                     compact: true
-                    onClicked: { if (jarvisBridge) jarvisBridge.markOnboardingComplete() }
+                    onClicked: { if (jarvisBridge) jarvisBridge.markOnboardingComplete(true) }
                 }
             }
 

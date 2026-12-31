@@ -581,5 +581,14 @@ class ControlClient:
     async def contacts_tasks_action(self, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._req("POST", "/api/workspace/contacts_tasks", json_body=payload)
 
+    async def telegram_status(self) -> dict[str, Any]:
+        return await self._req("GET", "/api/workspace/telegram/status")
+
+    async def telegram_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._req("POST", "/api/workspace/telegram/config", json_body=payload)
+
+    async def telegram_pair(self) -> dict[str, Any]:
+        return await self._req("POST", "/api/workspace/telegram/pair", json_body={})
+
 
 __all__ = ["ControlClient", "ControlClientError", "ControlPacket"]

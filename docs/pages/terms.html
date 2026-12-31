@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Terms of Service — JARVIS Personal Assistant</title>
+  <meta name="description" content="Terms of Service for JARVIS Personal Assistant, a personal-use Windows desktop application.">
+  <style>
+    :root {
+      --bg: #F5F5F2;
+      --surface: #FFFFFF;
+      --border: #E1DFD7;
+      --text: #16181D;
+      --muted: #525663;
+      --accent: #0F766E;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0B0D12;
+        --surface: #13161F;
+        --border: #252B3B;
+        --text: #F3F4F6;
+        --muted: #A9B0C0;
+        --accent: #2DD4BF;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 32px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 18px;
+    }
+    .mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    @media (prefers-color-scheme: dark) { .mark { color: #06201E; } }
+    nav { display: flex; gap: 16px; flex-wrap: wrap; }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    nav a:hover, nav a.active { color: var(--accent); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 6px; font-size: 26px; line-height: 1.25; }
+    .date { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    h2 { margin: 24px 0 8px; font-size: 17px; }
+    p { margin: 0 0 12px; color: var(--muted); }
+    ul { margin: 8px 0 14px; padding-left: 20px; color: var(--muted); }
+    li { margin-bottom: 6px; }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 32px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">
+        <span class="mark">J</span>
+        <span>JARVIS Personal Assistant</span>
+      </a>
+      <nav>
+        <a href="index.html">Home</a>
+        <a href="privacy.html">Privacy Policy</a>
+        <a class="active" href="terms.html">Terms of Service</a>
+      </nav>
+    </header>
+
+    <article class="card">
+      <h1>Terms of Service</h1>
+      <div class="date">Effective Date: December 30, 2026 &middot; App: JARVIS Personal Assistant</div>
+
+      <p>
+        By using <strong>JARVIS Personal Assistant</strong>, you agree to these Terms of Service.
+        This software is provided as a personal desktop tool for lawful, authorized use.
+      </p>
+
+      <h2>1. Personal Use &amp; Account Responsibility</h2>
+      <ul>
+        <li>You are responsible for keeping your Google account, OAuth credentials, and third-party API keys (such as Google Gemini API keys) secure.</li>
+        <li>You agree to connect only accounts and data that you own or are explicitly authorized to access.</li>
+        <li>You are responsible for reviewing and confirming actions executed by the assistant, including emails sent, calendar edits, or local system commands.</li>
+      </ul>
+
+      <h2>2. Third-Party Services</h2>
+      <p>
+        Optional integrations with Google Workspace (Gmail, Calendar, Drive, Contacts, Tasks) and
+        AI providers are governed by those providers&rsquo; respective terms of service and usage
+        policies.
+      </p>
+
+      <h2>3. Acceptable Use</h2>
+      <p>
+        You may not use JARVIS Personal Assistant to violate applicable laws, send unsolicited
+        spam, bypass security controls, or access accounts or systems without permission.
+      </p>
+
+      <h2>4. Disclaimer of Warranties</h2>
+      <p>
+        JARVIS Personal Assistant is provided &ldquo;as is&rdquo; without warranties of any kind,
+        express or implied, including fitness for a particular purpose, reliability, or
+        uninterrupted availability. Automated AI responses may contain errors and should be
+        verified before relying on them for important actions.
+      </p>
+
+      <h2>5. Contact</h2>
+      <p>
+        For questions regarding these Terms, please contact
+        <a href="mailto:jarvis.pradiqx@gmail.com">jarvis.pradiqx@gmail.com</a>.
+      </p>
+    </article>
+
+    <footer>
+      <span>&copy; 2026 JARVIS Personal Assistant</span>
+      <span><a href="index.html">Home</a> &middot; <a href="privacy.html">Privacy Policy</a></span>
+    </footer>
+  </div>
+</body>
+</html>

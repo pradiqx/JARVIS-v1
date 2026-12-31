@@ -475,10 +475,11 @@ class LiveVoiceCLI:
         if cmd == "/lang":
             mode = arg.lower()
             if mode not in {"adaptive", "english", "tamil"}:
-                self._printer("[LANG] Usage: /lang <adaptive|english|tamil>")
+                self._printer("[LANG] Usage: /lang <adaptive|english|tamil> (tamil = Tanglish)")
                 return
             await self._manager.update_language_mode(mode)
-            self._printer(f"[LANG] Language mode switched live to: {mode}")
+            label = "tamil (Tanglish)" if mode == "tamil" else mode
+            self._printer(f"[LANG] Language mode switched live to: {label}")
             return
         if cmd == "/voice":
             if not arg:
@@ -511,7 +512,8 @@ class LiveVoiceCLI:
                 "/memory [query], /incognito [on|off], /forget <query>, /consolidate, "
                 "/vision [on [target]|off|snap [target]|target <name>], "
                 "/rag, /logs, /approve (y), /deny (n), /sleep, /wake, /offline, /online, "
-                "/stop (or Enter while speaking), /lang <adaptive|english|tamil>, /voice <id>, "
+                "/stop (or Enter while speaking), "
+                "/lang <adaptive|english|tamil> (tamil=Tanglish), /voice <id>, "
                 "/thinking <minimal|low|medium|high>, /mute, /unmute, /halfduplex, "
                 "/flush, /quit\n"
                 "Tip: Any full CLI control group also works with `/`, e.g. `/pc volume 40` "

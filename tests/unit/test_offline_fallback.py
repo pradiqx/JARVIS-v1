@@ -210,3 +210,109 @@ async def test_offline_engine_tool_loop_audio_stt_tts_and_barge_in(
 
     await engine.disconnect()
     assert engine.is_connected is False
+
+
+@pytest.mark.asyncio
+async def test_offline_engine_transliterates_transcripts_but_keeps_raw_tts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.core.tanglish import contains_tamil
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.offline.stream_sentences = False
+    settings.offline.ollama_model = "qwen2.5:3b"
+
+    bus = EventBus()
+    transcripts: list[TranscriptEvent] = []
+    metrics_out: list[TurnMetrics] = []
+    bus.subscribe(TranscriptEvent, lambda e: transcripts.append(e))
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"message": {"role": "assistant", "content": "வணக்கம் சார், சரி."}},
+        )
+
+    stt = _StubSTT(["வணக்கம் சார்"])
+    tts = _StubTTS(pcm_bytes=b"\x01\x02" * 500)
+    engine = OfflineFallbackEngine(
+        settings,
+        event_bus=bus,
+        stt_backend=stt,
+        tts_backend=tts,
+        http_client_factory=lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    engine.set_turn_metrics_callback(metrics_out.append)
+    await engine.connect("Tanglish only")
+
+    # Voice STT in Tamil script -> emitted as Tanglish; TTS gets raw Tamil for Microsoft Valluvar.
+    await engine.send_audio(b"\x02\x00" * 2400)
+    await engine.send_audio_end()
+    await asyncio.sleep(0.08)
+
+    assert tts.spoken[-1] == "வணக்கம் சார், சரி."
+    assert all(not contains_tamil(t.text) for t in transcripts)
+    assert any(t.speaker == "user" and t.text == "vanakkam sir" for t in transcripts)
+    assert any(t.speaker == "jarvis" and t.text == "vanakkam sir, seri." for t in transcripts)
+    assert metrics_out and not contains_tamil(metrics_out[-1].jarvis_transcript)
+    assert all(not contains_tamil(str(m.get("content", ""))) for m in engine._history)
+
+    await engine.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_offline_grounding_temperature_and_single_retry_on_contradiction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.core.events import SystemAlertEvent
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.offline.stream_sentences = False
+    settings.offline.ollama_model = "qwen2.5:3b"
+    settings.brain.grounding_mode = "strict"
+
+    bus = EventBus()
+    transcripts: list[TranscriptEvent] = []
+    alerts: list[SystemAlertEvent] = []
+    bus.subscribe(TranscriptEvent, lambda e: transcripts.append(e))
+    bus.subscribe(SystemAlertEvent, lambda e: alerts.append(e))
+
+    bodies: list[dict[str, Any]] = []
+    queue = [
+        {"message": {"role": "assistant", "content": "I deleted the file."}},
+        {"message": {"role": "assistant", "content": "I still have not run any deletion tool."}},
+    ]
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(200, json=queue.pop(0) if queue else {"message": {"content": "ok"}})
+
+    engine = OfflineFallbackEngine(
+        settings,
+        event_bus=bus,
+        stt_backend=_StubSTT([]),
+        tts_backend=_StubTTS(pcm_bytes=b"\x01\x02" * 200),
+        http_client_factory=lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    await engine.connect("Strict grounding.")
+    await engine.send_text("Delete notes.txt")
+    await asyncio.sleep(0.1)
+
+    # 1. Both initial and retry calls sent deterministic temperature=0.0
+    assert len(bodies) == 2
+    assert bodies[0]["options"]["temperature"] == 0.0
+    assert bodies[1]["options"]["temperature"] == 0.0
+    assert any(
+        "FACTUAL CORRECTION REQUIRED" in str(m.get("content", "")) for m in bodies[1]["messages"]
+    )
+    # 2. Retry succeeded with honest answer; transient system correction dropped from history
+    jarvis_msgs = [t for t in transcripts if t.speaker == "jarvis" and t.is_final]
+    assert jarvis_msgs and "not run any deletion tool" in jarvis_msgs[-1].text
+    assert all(
+        "FACTUAL CORRECTION REQUIRED" not in str(m.get("content", "")) for m in engine._history
+    )
+    assert alerts == []
+
+    await engine.disconnect()

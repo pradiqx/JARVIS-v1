@@ -101,9 +101,61 @@ def test_qml_loads_offscreen_with_zero_warnings_and_switches_tabs_and_themes(
         assert bridge.hasPendingConfirmation is False
 
         # Exercise Security & Onboarding property bindings while loaded in QML
+        from PySide6.QtCore import QObject
+
         bridge.setActiveTab(5)
         app.processEvents()
+        for child in root.findChildren(QObject):
+            if child.metaObject().className().startswith("SecurityMemoryTab"):
+                child.setProperty("subTab", 1)
+                break
+        app.processEvents()
+        bridge.setDarkMode(True)
+        app.processEvents()
+        bridge.setDarkMode(False)
+        app.processEvents()
         bridge.setActiveTab(0)
+        app.processEvents()
+
+        # Exercise Inch 29 Mini-Orb toggle and RichResultCard delegate rendering
+        assert bridge.miniOrbVisible is False
+        bridge.toggleMiniOrb()
+        app.processEvents()
+        assert bridge.miniOrbVisible is True
+        bridge.setMiniOrbVisible(False)
+        app.processEvents()
+        assert bridge.miniOrbVisible is False
+
+        bridge._on_main_tool_activity(
+            "result",
+            "get_weather",
+            True,
+            "Chennai 31 C Clear",
+            '{"location": "Chennai", "temperature_c": 31, "condition": "Clear"}',
+        )
+        app.processEvents()
+        assert bridge.transcriptModel.rowCount() >= 1
+
+        # Exercise Inch 30 Onboarding Wizard opening cleanly with zero QML warnings
+        bridge.openOnboardingWizard()
+        app.processEvents()
+
+        # Exercise Feature Guide drawer (F1 / '?'), RichResultCard reminder date & UiConfirmDialog
+        bridge.setGuideOpen(True)
+        app.processEvents()
+        bridge.askFeatureGuide("where can I change action tiers to 1?")
+        app.processEvents()
+        assert bridge.guideMessagesModel.rowCount() == 2
+
+        bridge._on_main_tool_activity(
+            "result",
+            "add_reminder",
+            True,
+            "Reminder set",
+            '{"title": "Call Mom", "trigger_at": "2026-12-30 09:00"}',
+        )
+        app.processEvents()
+        bridge.setGuideOpen(False)
         app.processEvents()
 
         assert warnings == [], f"Unexpected QML warnings: {warnings}"

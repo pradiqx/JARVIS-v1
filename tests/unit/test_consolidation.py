@@ -66,6 +66,9 @@ async def test_consolidator_extracts_structured_json_via_gemini_4_hydrogen(
     assert payload.facts[0].key == "user_name"
     assert payload.facts[0].value == "Pradeep"
     assert models.calls[0]["model"] == "gemini-4-hydrogen"
+    cfg = models.calls[0]["config"]
+    assert cfg.safety_settings is not None
+    assert len(cfg.safety_settings) == 5
 
 
 async def test_consolidator_falls_back_to_ollama_when_gemini_fails(

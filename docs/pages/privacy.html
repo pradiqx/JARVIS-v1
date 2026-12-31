@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy Policy — JARVIS Personal Assistant</title>
+  <meta name="description" content="Privacy Policy for JARVIS Personal Assistant describing Google OAuth 2.0 scopes, local Windows DPAPI storage, Limited Use compliance, and data deletion.">
+  <style>
+    :root {
+      --bg: #F5F5F2;
+      --surface: #FFFFFF;
+      --border: #E1DFD7;
+      --text: #16181D;
+      --muted: #525663;
+      --accent: #0F766E;
+      --code-bg: #EEEDE7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0B0D12;
+        --surface: #13161F;
+        --border: #252B3B;
+        --text: #F3F4F6;
+        --muted: #A9B0C0;
+        --accent: #2DD4BF;
+        --code-bg: #1E2330;
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.65;
+    }
+    .wrap {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 40px 20px 64px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
+      padding-bottom: 24px;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 32px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: var(--text);
+      font-weight: 700;
+      font-size: 18px;
+    }
+    .mark {
+      width: 34px;
+      height: 34px;
+      border-radius: 9px;
+      background: var(--accent);
+      color: #FFFFFF;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    @media (prefers-color-scheme: dark) { .mark { color: #06201E; } }
+    nav { display: flex; gap: 16px; flex-wrap: wrap; }
+    nav a {
+      color: var(--muted);
+      text-decoration: none;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    nav a:hover, nav a.active { color: var(--accent); }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 28px;
+    }
+    h1 { margin: 0 0 6px; font-size: 26px; line-height: 1.25; }
+    .date { font-size: 13px; color: var(--muted); margin-bottom: 24px; }
+    h2 { margin: 24px 0 8px; font-size: 17px; }
+    p { margin: 0 0 12px; color: var(--muted); }
+    ul { margin: 8px 0 14px; padding-left: 20px; color: var(--muted); }
+    li { margin-bottom: 6px; }
+    code {
+      font-family: "Consolas", ui-monospace, monospace;
+      font-size: 12.5px;
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 4px;
+      word-break: break-all;
+      color: var(--text);
+    }
+    a { color: var(--accent); }
+    footer {
+      margin-top: 32px;
+      padding-top: 20px;
+      border-top: 1px solid var(--border);
+      font-size: 13px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <a class="brand" href="index.html">
+        <span class="mark">J</span>
+        <span>JARVIS Personal Assistant</span>
+      </a>
+      <nav>
+        <a href="index.html">Home</a>
+        <a class="active" href="privacy.html">Privacy Policy</a>
+        <a href="terms.html">Terms of Service</a>
+      </nav>
+    </header>
+
+    <article class="card">
+      <h1>Privacy Policy</h1>
+      <div class="date">Effective Date: December 30, 2026 &middot; App: JARVIS Personal Assistant</div>
+
+      <p>
+        JARVIS Personal Assistant is a personal-use, local-first Windows desktop application.
+        This Privacy Policy explains what Google user data the application accesses, how it is
+        used and stored, and how you can revoke access or delete stored data at any time.
+      </p>
+
+      <h2>1. Google User Data Accessed</h2>
+      <p>
+        When you explicitly connect your Google account via OAuth 2.0 (PKCE loopback flow),
+        JARVIS Personal Assistant requests only the following 7 scopes:
+      </p>
+      <ul>
+        <li><code>https://www.googleapis.com/auth/gmail.modify</code> — Read, search, label, star, and update read/unread status of Gmail messages.</li>
+        <li><code>https://www.googleapis.com/auth/gmail.compose</code> — Create and manage Gmail drafts.</li>
+        <li><code>https://www.googleapis.com/auth/gmail.send</code> — Send emails when requested by the user.</li>
+        <li><code>https://www.googleapis.com/auth/calendar.events</code> — List, create, update, and manage Google Calendar events.</li>
+        <li><code>https://www.googleapis.com/auth/drive.readonly</code> — Search, view metadata, and read files from Google Drive.</li>
+        <li><code>https://www.googleapis.com/auth/contacts.readonly</code> — Look up contacts in read-only mode.</li>
+        <li><code>https://www.googleapis.com/auth/tasks</code> — Read, create, update, and complete Google Tasks.</li>
+      </ul>
+
+      <h2>2. How Google User Data Is Used</h2>
+      <p>
+        Google user data is used exclusively to carry out the actions you explicitly initiate
+        inside your local JARVIS desktop application (for example, summarizing emails, creating
+        calendar events, reading requested Drive files, or drafting replies).
+      </p>
+      <ul>
+        <li>We do <strong>not</strong> sell, rent, or trade Google user data.</li>
+        <li>We do <strong>not</strong> serve advertisements or use data for ad targeting.</li>
+        <li>We do <strong>not</strong> share Google user data with data brokers or unrelated third parties.</li>
+        <li>We do <strong>not</strong> use Google user data to train general-purpose AI models.</li>
+      </ul>
+
+      <h2>3. AI Processing Disclosure</h2>
+      <p>
+        To answer voice or text prompts involving your Google Workspace items, relevant message
+        text, calendar entries, or document excerpts may be sent transiently to the AI backend
+        you configure: either the Google Gemini API (using your own API key) or a local Ollama
+        model running offline on your computer. No external backend server is operated by JARVIS
+        Personal Assistant.
+      </p>
+
+      <h2>4. Local Storage &amp; Security</h2>
+      <ul>
+        <li><strong>Credentials &amp; OAuth Tokens:</strong> Stored strictly on your local Windows machine and encrypted per Windows user profile via Windows DPAPI (<code>data/secrets.dpapi</code>).</li>
+        <li><strong>Logs, Memory &amp; Audit History:</strong> Stored locally in SQLite and log files on your device with secret-redaction safeguards.</li>
+        <li><strong>Browser Profile:</strong> Optional browser automation uses an isolated local directory separate from your primary browser.</li>
+      </ul>
+
+      <h2>5. Google API Services User Data Policy (Limited Use)</h2>
+      <p>
+        JARVIS Personal Assistant&rsquo;s use and transfer to any other app of information received
+        from Google APIs will adhere to the
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+        including the Limited Use requirements.
+      </p>
+
+      <h2>6. Data Retention, Disconnection &amp; Deletion</h2>
+      <ul>
+        <li>You can disconnect your Google account inside JARVIS at any time (<strong>Workspace &rarr; Disconnect</strong>), which removes OAuth tokens from local Windows DPAPI storage.</li>
+        <li>You can revoke Google&rsquo;s authorization immediately at <a href="https://myaccount.google.com/permissions">https://myaccount.google.com/permissions</a>.</li>
+        <li>You can delete local application memory, logs, and encrypted secret files directly from the <code>data/</code> folder on your Windows PC.</li>
+      </ul>
+
+      <h2>7. Changes &amp; Contact</h2>
+      <p>
+        If this Privacy Policy is updated, the effective date above will reflect the latest
+        revision. For privacy questions or data requests, contact:
+        <a href="mailto:jarvis.pradiqx@gmail.com">jarvis.pradiqx@gmail.com</a>.
+      </p>
+    </article>
+
+    <footer>
+      <span>&copy; 2026 JARVIS Personal Assistant</span>
+      <span><a href="index.html">Home</a> &middot; <a href="terms.html">Terms of Service</a></span>
+    </footer>
+  </div>
+</body>
+</html>

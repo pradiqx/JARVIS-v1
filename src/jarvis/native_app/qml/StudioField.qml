@@ -17,6 +17,8 @@ TextField {
     verticalAlignment: TextInput.AlignVCenter
     leftPadding: leadingIcon.length > 0 ? 34 : 12
     rightPadding: (clearable && text.length > 0) ? 32 : 12
+    Accessible.role: Accessible.EditableText
+    Accessible.name: field.placeholderText
 
     StudioIcon {
         visible: field.leadingIcon.length > 0
@@ -29,6 +31,7 @@ TextField {
     }
 
     MouseArea {
+        id: clearBtn
         visible: field.clearable && field.text.length > 0
         width: 24
         height: 24
@@ -36,13 +39,21 @@ TextField {
         anchors.rightMargin: 6
         anchors.verticalCenter: parent.verticalCenter
         cursorShape: Qt.PointingHandCursor
+        hoverEnabled: true
+        activeFocusOnTab: true
+        Accessible.role: Accessible.Button
+        Accessible.name: "Clear text"
+        Keys.onSpacePressed: field.text = ""
+        Keys.onReturnPressed: field.text = ""
         onClicked: field.text = ""
+        ToolTip.visible: containsMouse
+        ToolTip.text: "Clear"
 
         StudioIcon {
             anchors.centerIn: parent
             name: "close"
             size: 13
-            color: Tokens.textMuted
+            color: clearBtn.containsMouse ? Tokens.textPrimary : Tokens.textMuted
         }
     }
 

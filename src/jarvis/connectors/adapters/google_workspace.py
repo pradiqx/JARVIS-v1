@@ -15,10 +15,12 @@ from jarvis.connectors.adapters._common import (
     _clean_external,
     _google_request,
     _validate_download_filename_and_path,
+    format_google_api_error,
     resolve_http_factory,
     write_bytes_async,
 )
 from jarvis.connectors.oauth import GoogleOAuthManager
+from jarvis.core.errors import classify_error
 from jarvis.security.tiers import RiskTier
 from jarvis.tools.base import BaseTool, ToolResult
 
@@ -77,7 +79,7 @@ class GCalListEventsTool(BaseTool):
                 )
             if resp.status_code >= 400:
                 return ToolResult(
-                    success=False, error=f"Google Calendar returned HTTP {resp.status_code}."
+                    success=False, error=format_google_api_error("Google Calendar", resp)
                 )
             events = []
             for ev in (resp.json().get("items") or [])[: args.max_results]:
@@ -98,7 +100,10 @@ class GCalListEventsTool(BaseTool):
                 success=True, data={"calendar_id": cid, "count": len(events), "events": events}
             )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False,
+                error=classify_error(exc, service="Google Workspace").format_with_hint(),
+            )
 
 
 class GCalCreateEventArgs(BaseModel):
@@ -156,7 +161,7 @@ class GCalCreateEventTool(BaseTool):
                 )
             if resp.status_code >= 400:
                 return ToolResult(
-                    success=False, error=f"Google Calendar returned HTTP {resp.status_code}."
+                    success=False, error=format_google_api_error("Google Calendar", resp)
                 )
             created = resp.json()
             return ToolResult(
@@ -168,7 +173,10 @@ class GCalCreateEventTool(BaseTool):
                 },
             )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False,
+                error=classify_error(exc, service="Google Workspace").format_with_hint(),
+            )
 
 
 class GCalManageArgs(BaseModel):
@@ -232,7 +240,7 @@ class GCalManageTool(BaseTool):
                     if resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Google Calendar returned HTTP {resp.status_code}.",
+                            error=format_google_api_error("Google Calendar", resp),
                         )
                     cals = [
                         {
@@ -250,7 +258,7 @@ class GCalManageTool(BaseTool):
                     if resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Google Calendar returned HTTP {resp.status_code}.",
+                            error=format_google_api_error("Google Calendar", resp),
                         )
                     ev = resp.json()
                     return ToolResult(
@@ -284,18 +292,21 @@ class GCalManageTool(BaseTool):
                     if resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Google Calendar returned HTTP {resp.status_code}.",
+                            error=format_google_api_error("Google Calendar", resp),
                         )
                     return ToolResult(success=True, data={"id": eid, "updated": True})
 
                 resp = await _google_request(self._oauth, client, "DELETE", ev_url)
                 if resp.status_code >= 400:
                     return ToolResult(
-                        success=False, error=f"Google Calendar returned HTTP {resp.status_code}."
+                        success=False, error=format_google_api_error("Google Calendar", resp)
                     )
                 return ToolResult(success=True, data={"id": eid, "deleted": True})
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False,
+                error=classify_error(exc, service="Google Workspace").format_with_hint(),
+            )
 
 
 class GooglePeopleTasksArgs(BaseModel):
@@ -367,9 +378,14 @@ class GooglePeopleTasksTool(BaseTool):
                                 "pageSize": args.max_results,
                             },
                         )
-                        raw_rows = [
-                            (r.get("person") or {}) for r in (resp.json().get("results") or [])
-                        ]
+                        raw_rows = (
+                            [
+                                (r.get("person") or {})
+                                for r in (resp.json().get("results") or [])
+                            ]
+                            if resp.status_code < 400
+                            else []
+                        )
                     else:
                         resp = await _google_request(
                             self._oauth,
@@ -381,11 +397,13 @@ class GooglePeopleTasksTool(BaseTool):
                                 "pageSize": args.max_results,
                             },
                         )
-                        raw_rows = resp.json().get("connections") or []
+                        raw_rows = (
+                            resp.json().get("connections") or [] if resp.status_code < 400 else []
+                        )
                     if resp.status_code >= 400:
                         return ToolResult(
                             success=False,
-                            error=f"Google Contacts returned HTTP {resp.status_code}.",
+                            error=format_google_api_error("Google Contacts", resp),
                         )
                     contacts = []
                     for p in raw_rows[: args.max_results]:
@@ -422,7 +440,7 @@ class GooglePeopleTasksTool(BaseTool):
                     )
                     if resp.status_code >= 400:
                         return ToolResult(
-                            success=False, error=f"Google Tasks returned HTTP {resp.status_code}."
+                            success=False, error=format_google_api_error("Google Tasks", resp)
                         )
                     lists = [
                         {
@@ -445,7 +463,7 @@ class GooglePeopleTasksTool(BaseTool):
                     )
                     if resp.status_code >= 400:
                         return ToolResult(
-                            success=False, error=f"Google Tasks returned HTTP {resp.status_code}."
+                            success=False, error=format_google_api_error("Google Tasks", resp)
                         )
                     tasks = [
                         {
@@ -470,7 +488,7 @@ class GooglePeopleTasksTool(BaseTool):
                     )
                     if resp.status_code >= 400:
                         return ToolResult(
-                            success=False, error=f"Google Tasks returned HTTP {resp.status_code}."
+                            success=False, error=format_google_api_error("Google Tasks", resp)
                         )
                     created = resp.json()
                     return ToolResult(
@@ -493,18 +511,21 @@ class GooglePeopleTasksTool(BaseTool):
                     )
                     if resp.status_code >= 400:
                         return ToolResult(
-                            success=False, error=f"Google Tasks returned HTTP {resp.status_code}."
+                            success=False, error=format_google_api_error("Google Tasks", resp)
                         )
                     return ToolResult(success=True, data={"id": tid, "completed": True})
 
                 resp = await _google_request(self._oauth, client, "DELETE", f"{tasks_base}/{tid}")
                 if resp.status_code >= 400:
                     return ToolResult(
-                        success=False, error=f"Google Tasks returned HTTP {resp.status_code}."
+                        success=False, error=format_google_api_error("Google Tasks", resp)
                     )
                 return ToolResult(success=True, data={"id": tid, "deleted": True})
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False,
+                error=classify_error(exc, service="Google Workspace").format_with_hint(),
+            )
 
 
 class GoogleDriveFilesArgs(BaseModel):
@@ -572,7 +593,7 @@ class GoogleDriveFilesTool(BaseTool):
                     )
                     if resp.status_code >= 400:
                         return ToolResult(
-                            success=False, error=f"Google Drive returned HTTP {resp.status_code}."
+                            success=False, error=format_google_api_error("Google Drive", resp)
                         )
                     files = [
                         {
@@ -599,7 +620,7 @@ class GoogleDriveFilesTool(BaseTool):
                 )
                 if meta_resp.status_code >= 400:
                     return ToolResult(
-                        success=False, error=f"Google Drive returned HTTP {meta_resp.status_code}."
+                        success=False, error=format_google_api_error("Google Drive", meta_resp)
                     )
                 meta = meta_resp.json()
                 fname = str(meta.get("name", "drive_file"))
@@ -642,7 +663,7 @@ class GoogleDriveFilesTool(BaseTool):
                 if dl_resp.status_code >= 400:
                     return ToolResult(
                         success=False,
-                        error=f"Google Drive download returned HTTP {dl_resp.status_code}.",
+                        error=format_google_api_error("Google Drive Download", dl_resp),
                     )
                 raw = dl_resp.content
                 saved_path = ""
@@ -671,4 +692,7 @@ class GoogleDriveFilesTool(BaseTool):
                     },
                 )
         except Exception as exc:
-            return ToolResult(success=False, error=str(exc))
+            return ToolResult(
+                success=False,
+                error=classify_error(exc, service="Google Workspace").format_with_hint(),
+            )

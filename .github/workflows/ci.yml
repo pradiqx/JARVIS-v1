@@ -64,3 +64,39 @@ jobs:
 
       - name: Build Web HUD bundle
         run: npm run build
+
+  windows-desktop-ci:
+    name: Windows Lint, Onboarding, PowerShell & Offscreen Native App
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.11
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.11"
+          enable-cache: true
+
+      - name: Sync dependencies from uv.lock
+        run: uv sync --locked
+
+      - name: Run Ruff lint checks
+        run: uv run python -m ruff check src tests plugins
+
+      - name: Validate PowerShell launcher & bootstrapper syntax
+        shell: pwsh
+        run: |
+          Get-ChildItem scripts -Filter *.ps1 | ForEach-Object {
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$errs)
+            if ($errs -and $errs.Count -gt 0) {
+              throw "PowerShell syntax error in $($_.Name): $($errs | Out-String)"
+            }
+          }
+
+      - name: Run core Windows & offscreen Qt tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: |
+          uv run python -m pytest tests/unit/test_onboarding.py tests/unit/test_native_app_qml.py tests/unit/test_native_app_models_and_bridge.py tests/unit/test_offline_tts.py tests/unit/test_telegram_gateway.py tests/unit/test_winrt_ocr.py -v

@@ -9,9 +9,19 @@ from jarvis.security.confirmation import (
 from jarvis.security.dpapi_secrets import DPAPISecretStore
 from jarvis.security.path_guard import PathCheckResult, PathGuard
 from jarvis.security.policy_engine import SecurityPolicyEngine
+from jarvis.security.presets import (
+    AUTONOMOUS_SAFE_TOOLS,
+    DESTRUCTIVE_PROTECTED_TOOLS,
+    STRICT_CONFIRM_TOOLS,
+    apply_safety_preset,
+    apply_safety_preset_for_manager,
+)
 from jarvis.security.tiers import PolicyAction, PolicyDecision, RiskTier
 
 __all__ = [
+    "AUTONOMOUS_SAFE_TOOLS",
+    "DESTRUCTIVE_PROTECTED_TOOLS",
+    "STRICT_CONFIRM_TOOLS",
     "ApprovalChannel",
     "AuditEntry",
     "AuditLogger",
@@ -24,5 +34,7 @@ __all__ = [
     "ResolutionChannel",
     "RiskTier",
     "SecurityPolicyEngine",
+    "apply_safety_preset",
+    "apply_safety_preset_for_manager",
     "sanitize_arguments",
 ]

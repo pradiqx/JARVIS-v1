@@ -14,6 +14,7 @@ from pydantic import ValidationError
 
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
+from jarvis.core.errors import classify_error
 from jarvis.core.event_bus import EventBus, Subscription
 from jarvis.core.events import (
     AssistantStateChangedEvent,
@@ -34,6 +35,7 @@ from jarvis.workflows.config import (
     WorkflowRunRecord,
     WorkflowRunStore,
     WorkflowStepSpec,
+    normalize_voice_phrase,
 )
 from jarvis.workflows.cron import is_within_quiet_hours, next_cron_fire
 from jarvis.workflows.monitors import LocalEventMonitor
@@ -166,6 +168,7 @@ class WorkflowEngine:
         self._background_tasks: set[asyncio.Task[Any]] = set()
         self._subscriptions: list[Subscription] = []
         self._lock = asyncio.Lock()
+        self._loop_failure_counts: dict[str, int] = {}
 
     def _spawn_bg_task(self, coro: Any) -> asyncio.Task[Any]:
         task = asyncio.create_task(coro)
@@ -215,6 +218,47 @@ class WorkflowEngine:
 
     def get_workflow(self, workflow_id: str) -> WorkflowDefinition | None:
         return self._workflows.get(workflow_id)
+
+    def _match_voice_phrase_detail(self, text: str) -> tuple[WorkflowDefinition, str] | None:
+        """Find best matching enabled voice_phrase workflow (longest phrase wins)."""
+        norm_text = normalize_voice_phrase(text)
+        if not norm_text:
+            return None
+        best_match: tuple[int, WorkflowDefinition, str] | None = None
+        for wf in self._workflows.values():
+            if not wf.enabled or wf.trigger.type != "voice_phrase":
+                continue
+            mode = wf.trigger.match_mode
+            for phrase in wf.trigger.voice_phrases:
+                matched = False
+                if mode == "exact":
+                    matched = norm_text == phrase
+                elif mode == "starts_with":
+                    matched = norm_text == phrase or norm_text.startswith(f"{phrase} ")
+                else:
+                    matched = f" {phrase} " in f" {norm_text} "
+                if matched:
+                    cand = (len(phrase), wf, phrase)
+                    if best_match is None or cand[0] > best_match[0]:
+                        best_match = cand
+        return (best_match[1], best_match[2]) if best_match is not None else None
+
+    def match_voice_phrase(self, text: str) -> WorkflowDefinition | None:
+        """Return the matching enabled voice-triggered workflow, if any."""
+        found = self._match_voice_phrase_detail(text)
+        return found[0] if found is not None else None
+
+    async def trigger_by_voice(self, text: str) -> WorkflowRunRecord | None:
+        """Execute a matching voice-activated workflow directly from spoken/typed text."""
+        found = self._match_voice_phrase_detail(text)
+        if found is None:
+            return None
+        wf, phrase = found
+        return await self._execute_workflow(
+            wf,
+            trigger_source=f"voice:{phrase}",
+            event_payload={"utterance": text.strip(), "matched_phrase": phrase},
+        )
 
     def recent_runs(
         self, *, workflow_id: str | None = None, limit: int = 30
@@ -486,8 +530,9 @@ class WorkflowEngine:
                         )
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 logger.exception("workflow_scheduler_iteration_failed")
+                await self._record_loop_failure("scheduler", exc)
 
     async def _monitor_loop(self) -> None:
         interval = float(self._settings.workflows.monitor_poll_seconds)
@@ -506,10 +551,28 @@ class WorkflowEngine:
                         trigger_source=f"event:{ev.event_kind}",
                         event_payload=ev.payload,
                     )
+                self._loop_failure_counts["monitor"] = 0
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
                 logger.exception("workflow_monitor_iteration_failed")
+                await self._record_loop_failure("monitor", exc)
+
+    async def _record_loop_failure(self, loop_name: str, exc: BaseException) -> None:
+        count = self._loop_failure_counts.get(loop_name, 0) + 1
+        self._loop_failure_counts[loop_name] = count
+        if count == 3 or (count > 3 and count % 10 == 0):
+            classified = classify_error(exc, service=f"Workflow {loop_name}")
+            await self._bus.publish(
+                SystemAlertEvent(
+                    level="error",
+                    message=(
+                        f"Workflow {loop_name} failed {count}x in a row: "
+                        f"{classified.format_with_hint()}"
+                    ),
+                    source="workflows.engine",
+                )
+            )
 
     def _on_state_changed(self, event: AssistantStateChangedEvent) -> None:
         if not self._running:
@@ -582,7 +645,8 @@ class WorkflowEngine:
         started_utc = _to_utc_iso(now)
         context: dict[str, Any] = {"event": event_payload, "steps": {}}
         any_skipped_unattended = False
-        had_error = False
+        had_non_skip_error = False
+        succeeded_steps = 0
         errors: list[str] = []
         last_summary = f"Completed {wf.name}."
 
@@ -600,10 +664,12 @@ class WorkflowEngine:
                             errors.append(err_msg)
                             break
                     elif not ok:
-                        had_error = True
+                        had_non_skip_error = True
                         errors.append(err_msg)
                         if not step.continue_on_error:
                             break
+                    else:
+                        succeeded_steps += 1
                 elif step.kind == "ai_summarize":
                     prompt_txt = str(_render_template(step.prompt or "", context))
                     summary_txt, backend = await self._summarizer.summarize(
@@ -613,36 +679,39 @@ class WorkflowEngine:
                     )
                     context["steps"][step_key] = {"summary": summary_txt, "backend": backend}
                     last_summary = summary_txt
+                    succeeded_steps += 1
                 elif step.kind == "notify":
                     raw_msg = str(_render_template(step.message or "", context)).strip()
                     clean_msg = sanitize_bounded_text(raw_msg or wf.name, max_len=1000)
                     context["steps"][step_key] = {"notified": True, "message": clean_msg}
                     last_summary = clean_msg
                     await self._deliver_notification(wf, step.title, clean_msg, step.announce_voice)
+                    succeeded_steps += 1
             except Exception as exc:
-                had_error = True
-                err_str = str(exc)
+                had_non_skip_error = True
+                classified = classify_error(exc, service=f"Workflow step '{step_key}'")
+                err_str = classified.format_with_hint()
                 errors.append(err_str)
-                context["steps"][step_key] = {"error": err_str}
+                context["steps"][step_key] = {
+                    "error": err_str,
+                    "error_kind": classified.kind,
+                    "recovery_hint": classified.recovery_hint,
+                }
                 if not step.continue_on_error:
                     break
 
         status: Literal["succeeded", "partial", "skipped_unattended", "failed"]
-        if any_skipped_unattended and not errors:
+        if any_skipped_unattended and not had_non_skip_error:
             status = "skipped_unattended"
         elif errors:
-            status = (
-                "skipped_unattended"
-                if any_skipped_unattended
-                else ("partial" if len(context["steps"]) > 1 else "failed")
-            )
-            if status == "failed" and had_error is False and any_skipped_unattended:
-                status = "skipped_unattended"
+            status = "partial" if succeeded_steps > 0 else "failed"
         else:
             status = "succeeded"
 
         finished_utc = _to_utc_iso(self._now_fn())
         err_joined = " | ".join(errors)
+        if status in {"failed", "partial"} and err_joined:
+            await self._emit_failure_alert(wf, status=status, error_text=err_joined)
         rec = self._run_store.record_run(
             workflow_id=wf.id,
             workflow_name=wf.name,
@@ -770,21 +839,120 @@ class WorkflowEngine:
                 )
                 return False, {"skipped_unattended": True, "error": msg}, msg, True
 
-        result = await tool.execute(validated_args)
+        max_attempts = max(0, int(step.max_retries)) + 1
+        last_err = ""
+        last_kind = "unknown"
+        last_hint = ""
+        for attempt in range(max_attempts):
+            try:
+                result = await tool.execute(validated_args)
+            except Exception as exc:
+                classified = classify_error(exc, service=tool.name)
+                last_err = classified.format_with_hint()
+                last_kind = classified.kind
+                last_hint = classified.recovery_hint
+                if classified.retryable and attempt + 1 < max_attempts:
+                    delay = min(10.0, float(step.retry_backoff_seconds) * (3**attempt))
+                    logger.warning(
+                        "workflow_step_retrying",
+                        workflow_id=wf.id,
+                        tool_name=tool.name,
+                        attempt=attempt + 1,
+                        delay_s=delay,
+                        error_kind=classified.kind,
+                    )
+                    await asyncio.sleep(delay)
+                    continue
+                self._audit.record(
+                    session_id=f"wf:{wf.id}",
+                    tool_name=tool.name,
+                    arguments=rendered_args,
+                    risk_tier=decision.tier.value,
+                    decision="tool_error",
+                    channel="workflow",
+                    outcome=last_err,
+                    duration_ms=0.0,
+                )
+                return (
+                    False,
+                    {"error": last_err, "error_kind": last_kind, "recovery_hint": last_hint},
+                    last_err,
+                    False,
+                )
+
+            if result.success:
+                self._audit.record(
+                    session_id=f"wf:{wf.id}",
+                    tool_name=tool.name,
+                    arguments=rendered_args,
+                    risk_tier=decision.tier.value,
+                    decision=decision_label,
+                    channel="workflow",
+                    outcome="OK",
+                    duration_ms=0.0,
+                )
+                return True, dict(result.data), "", False
+
+            raw_err = result.error or f"Tool '{tool.name}' returned failure."
+            classified = classify_error(raw_err, service=tool.name)
+            last_err = classified.format_with_hint()
+            last_kind = classified.kind
+            last_hint = classified.recovery_hint
+            if classified.retryable and attempt + 1 < max_attempts:
+                delay = min(10.0, float(step.retry_backoff_seconds) * (3**attempt))
+                logger.warning(
+                    "workflow_step_retrying",
+                    workflow_id=wf.id,
+                    tool_name=tool.name,
+                    attempt=attempt + 1,
+                    delay_s=delay,
+                    error_kind=classified.kind,
+                )
+                await asyncio.sleep(delay)
+                continue
+            break
+
         self._audit.record(
             session_id=f"wf:{wf.id}",
             tool_name=tool.name,
             arguments=rendered_args,
             risk_tier=decision.tier.value,
-            decision=decision_label if result.success else "tool_error",
+            decision="tool_error",
             channel="workflow",
-            outcome="OK" if result.success else (result.error or "error"),
+            outcome=last_err,
             duration_ms=0.0,
         )
-        if not result.success:
-            err = result.error or f"Tool '{tool.name}' returned failure."
-            return False, {"error": err}, err, False
-        return True, dict(result.data), "", False
+        return (
+            False,
+            {"error": last_err, "error_kind": last_kind, "recovery_hint": last_hint},
+            last_err,
+            False,
+        )
+
+    async def _emit_failure_alert(
+        self, wf: WorkflowDefinition, *, status: str, error_text: str
+    ) -> None:
+        title = f"Workflow {status.capitalize()}: {wf.name}"
+        clean_err = sanitize_bounded_text(error_text, max_len=400)
+        await self._bus.publish(
+            SystemAlertEvent(
+                level="error",
+                message=f"[{title}] {clean_err}",
+                source="workflows.engine",
+            )
+        )
+        now = self._now_fn()
+        in_quiet = is_within_quiet_hours(
+            now,
+            self._settings.workflows.quiet_hours_start,
+            self._settings.workflows.quiet_hours_end,
+        )
+        if (
+            self._toast_notifier is not None
+            and self._settings.tools.enable_windows_toasts
+            and (wf.quiet_hours_bypass or not in_quiet)
+        ):
+            self._spawn_bg_task(asyncio.to_thread(self._toast_notifier, title, clean_err))
 
     async def _confirm_live(
         self,

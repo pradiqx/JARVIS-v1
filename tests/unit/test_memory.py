@@ -114,6 +114,56 @@ def test_onnx_embedder_mean_pooling_with_mocked_session(tmp_path: Path) -> None:
     assert embedder.is_ready is True
 
 
+def test_download_first_available_prefers_local_cache(tmp_path: Path, monkeypatch) -> None:
+    import huggingface_hub
+
+    from jarvis.memory.embeddings import _download_first_available
+
+    calls: list[tuple[str, bool]] = []
+
+    def _fake_cached_hit(*, repo_id: str, filename: str, cache_dir: str, **kwargs) -> str:
+        local_only = bool(kwargs.get("local_files_only", False))
+        calls.append((filename, local_only))
+        if local_only and filename == "onnx/model_quantized.onnx":
+            return str(tmp_path / "model_quantized.onnx")
+        raise FileNotFoundError(filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_cached_hit)
+    hit = _download_first_available(
+        "intfloat/multilingual-e5-small",
+        ("onnx/model_qint8_avx512_vnni.onnx", "onnx/model_quantized.onnx"),
+        tmp_path,
+    )
+    assert hit == tmp_path / "model_quantized.onnx"
+    assert calls == [
+        ("onnx/model_qint8_avx512_vnni.onnx", True),
+        ("onnx/model_quantized.onnx", True),
+    ]
+
+    remote_calls: list[tuple[str, bool]] = []
+
+    def _fake_miss_then_remote(*, repo_id: str, filename: str, cache_dir: str, **kwargs) -> str:
+        local_only = bool(kwargs.get("local_files_only", False))
+        remote_calls.append((filename, local_only))
+        if not local_only and filename == "onnx/model.onnx":
+            return str(tmp_path / "model.onnx")
+        raise FileNotFoundError(filename)
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", _fake_miss_then_remote)
+    hit2 = _download_first_available(
+        "intfloat/multilingual-e5-small",
+        ("onnx/model_qint8_avx512_vnni.onnx", "onnx/model.onnx"),
+        tmp_path,
+    )
+    assert hit2 == tmp_path / "model.onnx"
+    assert remote_calls == [
+        ("onnx/model_qint8_avx512_vnni.onnx", True),
+        ("onnx/model.onnx", True),
+        ("onnx/model_qint8_avx512_vnni.onnx", False),
+        ("onnx/model.onnx", False),
+    ]
+
+
 def test_working_memory_rolling_and_incognito() -> None:
     wm = WorkingMemory(max_turns=5, incognito=False)
     for i in range(7):
@@ -250,3 +300,64 @@ async def test_profile_history_revert_vector_cache_and_backup_roundtrip(
     assert imp["episodes_imported"] >= 1
     city = mgr2.profile.get_fact("home_city")
     assert city is not None and city.value == "Chennai"
+
+
+def test_consolidation_payload_transliterates_tamil_to_tanglish() -> None:
+    from jarvis.core.tanglish import contains_tamil
+    from jarvis.memory.consolidation import (
+        _CONSOLIDATION_SYSTEM_PROMPT,
+        ConsolidationPayload,
+        ExtractedFact,
+        _transliterate_payload,
+    )
+
+    assert "never output tamil unicode script" in _CONSOLIDATION_SYSTEM_PROMPT.lower()
+    raw = ConsolidationPayload(
+        episode_summary="வணக்கம் சார், காபி பற்றி பேசினோம்.",
+        topics=["தமிழ்", "coffee"],
+        facts=[ExtractedFact(category="preference", key="drink", value="காபி பிடிக்கும்")],
+    )
+    clean = _transliterate_payload(raw)
+    assert contains_tamil(clean.episode_summary) is False
+    assert all(not contains_tamil(t) for t in clean.topics)
+    assert all(not contains_tamil(f.value) for f in clean.facts)
+    assert clean.topics[0] == "tamil"
+    assert clean.topics[1] == "coffee"
+
+
+@pytest.mark.asyncio
+async def test_consolidator_uses_strict_grounding_temperature(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import httpx
+
+    from jarvis.config.settings import load_settings
+    from jarvis.memory.consolidation import MemoryConsolidator
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.brain.grounding_mode = "strict"
+    seen: list[dict[str, object]] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        import json
+
+        seen.append(json.loads(request.content.decode("utf-8")))
+        return httpx.Response(
+            200,
+            json={
+                "message": {
+                    "content": (
+                        '{"episode_summary":"User checked tasks.","topics":["tasks"],"facts":[]}'
+                    )
+                }
+            },
+        )
+
+    cons = MemoryConsolidator(
+        settings,
+        http_client_factory=lambda _t: httpx.AsyncClient(transport=httpx.MockTransport(_handler)),
+    )
+    payload, backend = await cons.extract("User: check tasks", prefer_offline=True)
+    assert backend == "ollama" and payload is not None
+    assert seen and seen[0]["options"]["temperature"] == 0.0

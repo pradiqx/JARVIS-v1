@@ -82,6 +82,9 @@ class NativeTrayManager(QtCore.QObject):
         self._act_toggle = menu.addAction(f"Show / Hide Control Panel ({bridge.hotkeyText})")
         self._act_toggle.triggered.connect(bridge.toggleWindowVisibility)
 
+        self._act_orb = menu.addAction("Show Floating Mini-Orb")
+        self._act_orb.triggered.connect(bridge.toggleMiniOrb)
+
         menu.addSeparator()
 
         self._act_sleep = menu.addAction("Wake / Pause")
@@ -114,6 +117,7 @@ class NativeTrayManager(QtCore.QObject):
         bridge.visionChanged.connect(self._sync_ui)
         bridge.incognitoChanged.connect(self._sync_ui)
         bridge.windowVisibleChanged.connect(self._sync_ui)
+        bridge.miniOrbChanged.connect(self._sync_ui)
 
         self._tray = tray
         self._menu = menu
@@ -149,6 +153,9 @@ class NativeTrayManager(QtCore.QObject):
         )
         self._act_toggle.setText(
             f"{'Hide Window' if b.windowVisible else 'Open Control Panel'} ({b.hotkeyText})"
+        )
+        self._act_orb.setText(
+            "Hide Floating Mini-Orb" if b.miniOrbVisible else "Show Floating Mini-Orb"
         )
         self._act_sleep.setText(
             "Wake JARVIS" if b.stateName.lower() == "sleeping" else "Pause / Sleep"

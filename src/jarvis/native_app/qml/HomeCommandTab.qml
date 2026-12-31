@@ -128,7 +128,7 @@ Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 title: "Live Conversation"
-                subtitle: "English, Tamil, and Tanglish — speak aloud or type below."
+                subtitle: "English and Tanglish — speak aloud or type below."
                 iconName: "chat"
 
                 headerActions: [
@@ -197,11 +197,16 @@ Item {
                     }
 
                     delegate: Rectangle {
+                        id: hMsgDelegate
                         required property string speaker
                         required property string messageText
                         required property string language
                         required property string timestamp
                         required property bool isFinal
+                        required property string cardType
+                        required property string cardJson
+                        required property string meta
+                        required property string verification
 
                         width: homeTranscriptList.width
                         radius: Tokens.radiusLg
@@ -233,6 +238,11 @@ Item {
                                     text: language.toUpperCase()
                                     tone: "neutral"
                                 }
+                                StudioBadge {
+                                    visible: isFinal && speaker === "jarvis" && verification.length > 0
+                                    text: verification === "verified" ? "Verified" : (verification === "action_failed" ? "Action Failed" : "Unverified")
+                                    tone: verification === "verified" ? "success" : (verification === "action_failed" ? "danger" : "warning")
+                                }
                                 Item { Layout.fillWidth: true }
                                 Text {
                                     text: timestamp + (isFinal ? "" : " ...")
@@ -244,6 +254,8 @@ Item {
                                     iconName: "copy"
                                     variant: "ghost"
                                     compact: true
+                                    ToolTip.visible: hovered
+                                    ToolTip.text: "Copy message"
                                     onClicked: { if (jarvisBridge) jarvisBridge.writeClipboard(messageText) }
                                 }
                             }
@@ -255,6 +267,14 @@ Item {
                                 font.pixelSize: Tokens.fontSm
                                 color: Tokens.textPrimary
                                 wrapMode: Text.WordWrap
+                            }
+
+                            RichResultCard {
+                                visible: hMsgDelegate.cardType.length > 0
+                                Layout.fillWidth: true
+                                cardType: hMsgDelegate.cardType
+                                cardJson: hMsgDelegate.cardJson
+                                toolName: hMsgDelegate.meta
                             }
                         }
                     }
@@ -272,10 +292,16 @@ Item {
                         clearable: true
                         placeholderText: "Message JARVIS..."
                         onAccepted: {
-                            if (jarvisBridge && text.trim().length > 0) {
+                            if (jarvisBridge && text.trim().length > 0 && !jarvisBridge.actionBusy) {
                                 jarvisBridge.sendText(text)
-                                text = ""
                             }
+                        }
+                    }
+
+                    Connections {
+                        target: jarvisBridge ? jarvisBridge : null
+                        function onFormCleared(formId) {
+                            if (formId === "chat_input") homeAskField.text = ""
                         }
                     }
 
@@ -283,11 +309,10 @@ Item {
                         iconName: "send"
                         text: "Send"
                         variant: "primary"
-                        enabled: homeAskField.text.trim().length > 0
+                        enabled: (jarvisBridge ? !jarvisBridge.actionBusy : true) && homeAskField.text.trim().length > 0
                         onClicked: {
                             if (jarvisBridge && homeAskField.text.trim().length > 0) {
                                 jarvisBridge.sendText(homeAskField.text)
-                                homeAskField.text = ""
                             }
                         }
                     }
@@ -333,13 +358,15 @@ Item {
                         text: "Open"
                         variant: "primary"
                         compact: true
-                        onClicked: { if (jarvisBridge) jarvisBridge.setActiveTab(5) }
+                        onClicked: { if (jarvisBridge) jarvisBridge.openOnboardingWizard() }
                     }
                     StudioButton {
                         iconName: "close"
                         variant: "ghost"
                         compact: true
-                        onClicked: { if (jarvisBridge) jarvisBridge.markOnboardingComplete() }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Dismiss setup banner"
+                        onClicked: { if (jarvisBridge) jarvisBridge.markOnboardingComplete(true) }
                     }
                 }
             }
@@ -537,6 +564,8 @@ Item {
                                 iconName: "close"
                                 variant: "ghost"
                                 compact: true
+                                ToolTip.visible: hovered
+                                ToolTip.text: "Dismiss alert (with Undo)"
                                 onClicked: { if (jarvisBridge) jarvisBridge.dismissAlert(itemId) }
                             }
                         }

@@ -15,13 +15,21 @@ from typing import Any, Literal
 
 import httpx
 
-from jarvis.config.logging_setup import redact_text
+from jarvis.config.logging_setup import get_logger, redact_text
 from jarvis.config.settings import JarvisSettings
 from jarvis.connectors.gmail_imap import strip_html_text
 from jarvis.connectors.oauth import GoogleOAuthManager
+from jarvis.core.errors import (
+    RETRY_BACKOFF_SECONDS,
+    RETRYABLE_HTTP_STATUSES,
+    classify_error,
+    parse_retry_after,
+)
 from jarvis.mcp_client.config import load_env_lookup
 from jarvis.tools.base import sanitize_untrusted_text as escape_delimiter_tags
 from jarvis.tools.builtin.web_tools import sanitize_bounded_text as sanitize_untrusted_text
+
+logger = get_logger("jarvis.connectors.google")
 
 _SAFE_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 _SAFE_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -68,6 +76,33 @@ def resolve_http_factory(timeout: float = 20.0) -> Callable[[], httpx.AsyncClien
     return _default_http_factory(timeout=timeout)
 
 
+def format_google_api_error(service: str, resp: httpx.Response) -> str:
+    """Parse Google REST error JSON into a concise, actionable error message."""
+    payload: Any = None
+    with contextlib.suppress(Exception):
+        payload = resp.json()
+    detail = ""
+    if isinstance(payload, dict):
+        err_obj = payload.get("error")
+        if isinstance(err_obj, dict):
+            detail = str(err_obj.get("message") or "").strip()
+        elif isinstance(err_obj, str):
+            detail = err_obj.strip()
+    base = (
+        f"{service} returned HTTP {resp.status_code}: {redact_text(detail)}"
+        if detail
+        else f"{service} returned HTTP {resp.status_code}."
+    )
+    classified = classify_error(
+        base,
+        status_code=resp.status_code,
+        retry_after_header=resp.headers.get("Retry-After"),
+        service=service,
+        error_payload=payload,
+    )
+    return classified.format_with_hint()
+
+
 async def _google_request(
     oauth: GoogleOAuthManager,
     client: httpx.AsyncClient,
@@ -78,24 +113,59 @@ async def _google_request(
     json_body: dict[str, Any] | None = None,
 ) -> httpx.Response:
     token = await oauth.get_valid_access_token()
-    resp = await client.request(
-        method,
-        url,
-        params=params,
-        json=json_body,
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    if resp.status_code == 401 and oauth.is_connected():
-        with contextlib.suppress(Exception):
-            refreshed = await oauth.refresh_access_token()
+    refreshed_once = False
+
+    for attempt in range(len(RETRY_BACKOFF_SECONDS) + 1):
+        try:
             resp = await client.request(
                 method,
                 url,
                 params=params,
                 json=json_body,
-                headers={"Authorization": f"Bearer {refreshed}"},
+                headers={"Authorization": f"Bearer {token}"},
             )
-    return resp
+        except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError) as exc:
+            if attempt < len(RETRY_BACKOFF_SECONDS):
+                await asyncio.sleep(RETRY_BACKOFF_SECONDS[attempt])
+                continue
+            classified = classify_error(exc, service="Google Workspace")
+            raise RuntimeError(classified.format_with_hint()) from exc
+
+        if resp.status_code == 401 and not refreshed_once and oauth.is_connected():
+            refreshed_once = True
+            try:
+                token = await oauth.refresh_access_token()
+            except Exception as exc:
+                logger.warning("google_oauth_refresh_failed", url=url, error=str(exc))
+                raise PermissionError(
+                    "Google session expired and automatic refresh failed. "
+                    "Reconnect Google Workspace in Plugins -> Workspace."
+                ) from exc
+            resp = await client.request(
+                method,
+                url,
+                params=params,
+                json=json_body,
+                headers={"Authorization": f"Bearer {token}"},
+            )
+
+        if resp.status_code in RETRYABLE_HTTP_STATUSES and attempt < len(RETRY_BACKOFF_SECONDS):
+            delay = (
+                parse_retry_after(resp.headers.get("Retry-After"))
+                or RETRY_BACKOFF_SECONDS[attempt]
+            )
+            logger.warning(
+                "google_api_transient_retry",
+                method=method,
+                status_code=resp.status_code,
+                attempt=attempt + 1,
+                delay_s=delay,
+            )
+            await asyncio.sleep(delay)
+            continue
+        return resp
+
+    raise RuntimeError("Google Workspace request exhausted retries.")
 
 
 def _clean_external(text: str, *, max_len: int = 8000) -> str:

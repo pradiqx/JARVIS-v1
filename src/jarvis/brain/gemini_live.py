@@ -7,7 +7,7 @@ import contextlib
 import time
 from collections.abc import Callable
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import Any, Literal
 
 from google import genai
 from google.genai import types
@@ -28,10 +28,42 @@ from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
 from jarvis.core.event_bus import EventBus
 from jarvis.core.events import InterruptPlaybackEvent, SystemAlertEvent, TranscriptEvent
+from jarvis.core.grounding import (
+    TurnToolOutcome,
+    grounding_temperature,
+    verify_reply_against_tools,
+)
+from jarvis.core.tanglish import StreamingTanglishBuffer, tamil_to_tanglish
 
 logger = get_logger("jarvis.brain.gemini_live")
 
 ClientFactory = Callable[[str, str], Any]
+
+_CONFIGURABLE_HARM_CATEGORIES = (
+    types.HarmCategory.HARM_CATEGORY_HARASSMENT,
+    types.HarmCategory.HARM_CATEGORY_HATE_SPEECH,
+    types.HarmCategory.HARM_CATEGORY_SEXUALLY_EXPLICIT,
+    types.HarmCategory.HARM_CATEGORY_DANGEROUS_CONTENT,
+    types.HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY,
+)
+
+
+def build_gemini_safety_settings(mode: str) -> list[types.SafetySetting] | None:
+    """Build Gemini SafetySetting list for generate_content endpoints (not Live WS setup)."""
+    cleaned = str(mode or "default").strip().lower()
+    if cleaned == "default":
+        return None
+    if cleaned == "relaxed":
+        threshold = types.HarmBlockThreshold.BLOCK_ONLY_HIGH
+    else:
+        threshold = types.HarmBlockThreshold.OFF
+    return [
+        types.SafetySetting(category=category, threshold=threshold)
+        for category in _CONFIGURABLE_HARM_CATEGORIES
+    ]
+
+
+_build_gemini_safety_settings = build_gemini_safety_settings
 
 
 def _default_client_factory(api_key: str, api_version: str) -> genai.Client:
@@ -81,10 +113,16 @@ class GeminiLiveEngine(SessionEngine):
         self._turn_start_ts: float | None = None
         self._first_audio_ts: float | None = None
         self._user_chunks: list[str] = []
+        self._user_tl_buf = StreamingTanglishBuffer()
         self._user_lang: str | None = None
         self._jarvis_chunks: list[str] = []
+        self._jarvis_tl_buf = StreamingTanglishBuffer()
         self._jarvis_lang: str | None = None
         self._last_interaction_status: str | None = None
+        self._prompt_tokens: int | None = None
+        self._response_tokens: int | None = None
+        self._total_tokens: int | None = None
+        self._turn_tool_outcomes = TurnToolOutcome()
 
     @property
     def is_connected(self) -> bool:
@@ -123,6 +161,7 @@ class GeminiLiveEngine(SessionEngine):
     ) -> types.LiveConnectConfig:
         config_kwargs: dict[str, Any] = {
             "response_modalities": [types.Modality.AUDIO],
+            "temperature": grounding_temperature(self._brain_cfg.grounding_mode),
             "system_instruction": types.Content(
                 parts=[types.Part(text=system_instruction)],
             ),
@@ -158,9 +197,15 @@ class GeminiLiveEngine(SessionEngine):
             "medium": types.MediaResolution.MEDIA_RESOLUTION_MEDIUM,
             "high": types.MediaResolution.MEDIA_RESOLUTION_HIGH,
         }
+        if self._brain_cfg.enable_affective_dialog:
+            config_kwargs["enable_affective_dialog"] = True
+        if self._brain_cfg.enable_proactive_audio and hasattr(types, "ProactivityConfig"):
+            config_kwargs["proactivity"] = types.ProactivityConfig(proactive_audio=True)
         res_value = res_map.get(self._settings.vision.media_resolution)
         if res_value is not None:
             config_kwargs["media_resolution"] = res_value
+        # BidiGenerateContentSetup on Gemini Live WebSockets (v1beta) rejects `safetySettings`
+        # with close code 1007; `gemini_safety_mode` applies to generate_content calls instead.
         return types.LiveConnectConfig(**config_kwargs)
 
     async def connect(
@@ -263,6 +308,8 @@ class GeminiLiveEngine(SessionEngine):
         """Send tool execution results back to Gemini Live."""
         if not self.is_connected or not responses:
             return
+        for r in responses:
+            self._turn_tool_outcomes.record(r.name, r.response)
         fn_responses = [
             types.FunctionResponse(id=r.call_id, name=r.name, response=r.response)
             for r in responses
@@ -335,10 +382,16 @@ class GeminiLiveEngine(SessionEngine):
         self._turn_start_ts = None
         self._first_audio_ts = None
         self._user_chunks.clear()
+        self._user_tl_buf.reset()
         self._user_lang = None
         self._jarvis_chunks.clear()
+        self._jarvis_tl_buf.reset()
         self._jarvis_lang = None
         self._last_interaction_status = None
+        self._prompt_tokens = None
+        self._response_tokens = None
+        self._total_tokens = None
+        self._turn_tool_outcomes.reset()
 
     async def _emit_event(self, event: Any) -> None:
         if self._event_bus is not None:
@@ -350,25 +403,30 @@ class GeminiLiveEngine(SessionEngine):
         text: str,
         is_final: bool,
         language: str | None = None,
+        verification: Literal["", "verified", "unverified", "action_failed"] = "",
     ) -> None:
-        if not text:
+        safe_text = tamil_to_tanglish(text)
+        if not safe_text:
             return
         await self._emit_event(
             TranscriptEvent(
                 speaker=speaker,  # type: ignore[arg-type]
-                text=text,
+                text=safe_text,
                 language=language,
                 is_final=is_final,
+                verification=verification,
                 source="brain.gemini_live",
             )
         )
 
     async def _finalize_user_buffer(self) -> str:
         if not self._user_chunks:
+            self._user_tl_buf.reset()
             return ""
-        full_user = "".join(self._user_chunks).strip()
+        full_user = tamil_to_tanglish("".join(self._user_chunks).strip())
         lang = self._user_lang
         self._user_chunks.clear()
+        self._user_tl_buf.reset()
         self._user_lang = None
         if full_user:
             await self._emit_transcript(
@@ -381,18 +439,34 @@ class GeminiLiveEngine(SessionEngine):
 
     async def _commit_turn(self, interrupted: bool = False) -> None:
         user_text = await self._finalize_user_buffer()
-        jarvis_text = "".join(self._jarvis_chunks).strip()
+        jarvis_text = tamil_to_tanglish("".join(self._jarvis_chunks).strip())
         lang = self._jarvis_lang
         self._jarvis_chunks.clear()
+        self._jarvis_tl_buf.reset()
         self._jarvis_lang = None
 
         if jarvis_text:
+            verdict = verify_reply_against_tools(jarvis_text, self._turn_tool_outcomes)
             await self._emit_transcript(
                 speaker="jarvis",
                 text=jarvis_text,
                 is_final=True,
                 language=lang,
+                verification=verdict.status,
             )
+            if verdict.contradiction and verdict.correction_note:
+                logger.warning(
+                    "grounding_contradiction_detected",
+                    status=verdict.status,
+                    note=verdict.correction_note,
+                )
+                await self._emit_event(
+                    SystemAlertEvent(
+                        level="warning",
+                        message=verdict.correction_note,
+                        source="brain.grounding",
+                    )
+                )
 
         ttfa_ms: float | None = None
         if self._turn_start_ts is not None and self._first_audio_ts is not None:
@@ -408,6 +482,9 @@ class GeminiLiveEngine(SessionEngine):
                 interrupted=interrupted,
                 language=lang,
                 interaction_status=self._last_interaction_status,
+                prompt_tokens=self._prompt_tokens,
+                response_tokens=self._response_tokens,
+                total_tokens=self._total_tokens,
             )
             logger.info(
                 "gemini_live_turn_completed",
@@ -415,6 +492,7 @@ class GeminiLiveEngine(SessionEngine):
                 ttfa_ms=metrics.ttfa_ms,
                 interrupted=metrics.interrupted,
                 interaction_status=metrics.interaction_status,
+                total_tokens=metrics.total_tokens,
             )
             if self._metrics_callback is not None:
                 self._metrics_callback(metrics)
@@ -422,6 +500,10 @@ class GeminiLiveEngine(SessionEngine):
         self._turn_start_ts = None
         self._first_audio_ts = None
         self._last_interaction_status = None
+        self._prompt_tokens = None
+        self._response_tokens = None
+        self._total_tokens = None
+        self._turn_tool_outcomes.reset()
 
     def _is_turn_suppressed(self) -> bool:
         return self._audio_epoch <= self._suppressed_epoch
@@ -472,6 +554,22 @@ class GeminiLiveEngine(SessionEngine):
                     self._tool_tasks.add(tool_task)
                     tool_task.add_done_callback(self._tool_tasks.discard)
 
+        usage_meta = getattr(message, "usage_metadata", None)
+        if usage_meta is not None:
+            p_cnt = getattr(usage_meta, "prompt_token_count", None)
+            r_cnt = getattr(usage_meta, "response_token_count", None)
+            if r_cnt is None:
+                r_cnt = getattr(usage_meta, "candidates_token_count", None)
+            t_cnt = getattr(usage_meta, "total_token_count", None)
+            if p_cnt is not None:
+                self._prompt_tokens = int(p_cnt)
+            if r_cnt is not None:
+                self._response_tokens = int(r_cnt)
+            if t_cnt is not None:
+                self._total_tokens = int(t_cnt)
+            elif p_cnt is not None or r_cnt is not None:
+                self._total_tokens = int(p_cnt or 0) + int(r_cnt or 0)
+
         content = getattr(message, "server_content", None)
         if content is None:
             return
@@ -492,12 +590,14 @@ class GeminiLiveEngine(SessionEngine):
                 self._turn_start_ts = time.monotonic()
                 self._first_audio_ts = None
                 self._user_chunks.append(in_text)
-                await self._emit_transcript(
-                    speaker="user",
-                    text=in_text,
-                    is_final=False,
-                    language=self._user_lang,
-                )
+                emitted_in = self._user_tl_buf.feed(in_text)
+                if emitted_in:
+                    await self._emit_transcript(
+                        speaker="user",
+                        text=emitted_in,
+                        is_final=False,
+                        language=self._user_lang,
+                    )
             if getattr(input_tr, "finished", False):
                 await self._finalize_user_buffer()
 
@@ -530,19 +630,23 @@ class GeminiLiveEngine(SessionEngine):
                     self._jarvis_lang = out_lang
                 if out_text:
                     self._jarvis_chunks.append(out_text)
-                    await self._emit_transcript(
-                        speaker="jarvis",
-                        text=out_text,
-                        is_final=False,
-                        language=self._jarvis_lang,
-                    )
+                    emitted_out = self._jarvis_tl_buf.feed(out_text)
+                    if emitted_out:
+                        await self._emit_transcript(
+                            speaker="jarvis",
+                            text=emitted_out,
+                            is_final=False,
+                            language=self._jarvis_lang,
+                        )
 
         turn_complete = getattr(content, "turn_complete", False) is True
         if self._is_turn_suppressed():
             if turn_complete or status == "IDLE":
                 self._audio_epoch += 1
                 self._user_chunks.clear()
+                self._user_tl_buf.reset()
                 self._jarvis_chunks.clear()
+                self._jarvis_tl_buf.reset()
                 self._turn_start_ts = None
                 self._first_audio_ts = None
                 self._last_interaction_status = None

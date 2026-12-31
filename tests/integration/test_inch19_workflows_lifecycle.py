@@ -56,7 +56,7 @@ async def test_session_manager_workflows_tool_offline_catalog_and_announcements(
 
         # 2. List templates via built-in tool (Tier 1 SAFE)
         tpl_res = await wf_tool.execute(wf_tool.args_schema(action="templates"))
-        assert tpl_res.success is True and tpl_res.data["count"] == 6
+        assert tpl_res.success is True and tpl_res.data["count"] == 11
 
         # 3. Create an interval/cron routine via `manage_workflows` & run immediately
         create_res = await wf_tool.execute(
@@ -88,5 +88,29 @@ async def test_session_manager_workflows_tool_offline_catalog_and_announcements(
             await asyncio.sleep(0.04)
         assert any("Automated workflow update" in c for c in engine.sent_system_cues)
         assert any(ev.workflow_id == wid for ev in wf_events)
+
+        # 6. Voice-activated workflow fires via SessionManager._on_transcript,
+        # while pending confirmation responses still take priority!
+        from jarvis.core import TranscriptEvent
+
+        v_res = await wf_tool.execute(
+            wf_tool.args_schema(
+                action="create_voice",
+                name="Quick Status Voice",
+                voice_phrases=["system check", "vela check"],
+                tool_name="get_system_status",
+                notify_message="OK",
+            )
+        )
+        assert v_res.success is True
+        vwid = v_res.data["workflow_id"]
+        await bus.publish(
+            TranscriptEvent(speaker="user", text="Please run system check", is_final=True)
+        )
+        for _ in range(30):
+            if any(ev.workflow_id == vwid for ev in wf_events):
+                break
+            await asyncio.sleep(0.04)
+        assert any(ev.workflow_id == vwid for ev in wf_events)
     finally:
         await mgr.stop()

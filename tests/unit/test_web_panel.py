@@ -109,7 +109,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
 
         # 4. State, Telemetry, Diagnostics, Logs
         state_data = client.get("/api/state").json()
-        assert state_data["tools_count"] == 51
+        assert state_data["tools_count"] == 52
         assert "cpu_percent" in client.get("/api/telemetry").json()
         assert "python_version" in client.get("/api/diagnostics/env").json()
         assert "lines" in client.get("/api/logs").json()
@@ -169,7 +169,7 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
 
         # 7. Tools catalog + Workflows + Extensions + Settings + Onboarding endpoints
         tools_data = client.get("/api/tools").json()
-        assert tools_data["count"] == 51
+        assert tools_data["count"] == 52
         assert "workflows" in client.get("/api/workflows").json()
         assert "plugins" in client.get("/api/plugins").json()
         assert "servers" in client.get("/api/mcp").json()
@@ -183,7 +183,9 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
         assert isinstance(stats_data["top_tools"], list)
         assert state_data["theme"] == "cyan"
         assert state_data["developer_mode"] is False
-        assert state_data["safety_preset"] == "balanced"
+        assert state_data["safety_preset"] == "autonomous"
+        assert state_data["persona_register"] == "direct"
+        assert state_data["gemini_safety_mode"] == "off"
         assert "hotkey" in state_data
 
         # 8. HUD theme migration (legacy aliases -> cyan), 4-palette & safety_preset persistence
@@ -213,22 +215,50 @@ def test_web_auth_cookie_exchange_origin_blocking_and_all_workspaces(
         assert reloaded_web.web.sidebar_collapsed is True
         assert reloaded_web.web.developer_mode is True
         assert reloaded_web.web.safety_preset == "strict"
-        assert mgr.policy_engine.get_tool_tier_override("open_app") == "confirm"
+        assert mgr.policy_engine.get_preset_tier_override("open_app") == "confirm"
         assert client.get("/api/state").json()["theme"] == "ember"
 
-        # Autonomous preset speeds up routine conveniences but preserves destructive boundaries
+        # Autonomous preset speeds up routine/Tier-2 tools while guarding destructive ones
         assert (
-            client.patch("/api/settings", json={"web": {"safety_preset": "autonomous"}}).status_code
+            client.patch(
+                "/api/settings",
+                json={
+                    "brain": {
+                        "persona_register": "direct",
+                        "gemini_safety_mode": "relaxed",
+                        "custom_instructions": "Be terse and direct.",
+                    },
+                    "web": {"safety_preset": "autonomous"},
+                },
+            ).status_code
             == 200
         )
-        assert mgr.policy_engine.get_tool_tier_override("open_app") == "safe"
-        assert mgr.policy_engine.get_tool_tier_override("delete_to_recycle_bin") is None
-        assert mgr.policy_engine.get_tool_tier_override("power_control") is None
+        assert mgr.policy_engine.get_preset_tier_override("open_app") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("write_text_file") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("run_powershell") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("browser_navigate") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("set_screen_vision") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("delete_file") is None
+        assert mgr.policy_engine.get_preset_tier_override("delete_to_recycle_bin") is None
+        assert mgr.policy_engine.get_preset_tier_override("power_control") is None
+        assert mgr.settings.brain.gemini_safety_mode == "relaxed"
+        assert mgr.settings.brain.custom_instructions == "Be terse and direct."
 
-        # Balanced preset restores clean baseline overrides
+        # Manual override persists across preset switch to balanced
+        assert (
+            client.post(
+                "/api/security/tool-tier", json={"tool_name": "delete_file", "tier": "safe"}
+            ).status_code
+            == 200
+        )
         assert (
             client.patch("/api/settings", json={"web": {"safety_preset": "balanced"}}).status_code
             == 200
+        )
+        assert mgr.policy_engine.get_preset_tier_overrides() == {}
+        assert mgr.policy_engine.get_tool_tier_override("delete_file") == "safe"
+        assert (
+            client.post("/api/security/tool-tier", json={"reset_all": True}).status_code == 200
         )
         assert mgr.policy_engine.get_tool_tier_overrides() == {}
 
@@ -610,7 +640,7 @@ async def test_routes_extensions_populated_records_serialization(
             mcp_list = await client.get("/api/mcp")
             assert mcp_list.status_code == 200
             srvs = mcp_list.json()["servers"]
-            assert any(s["id"] == "demo_mcp" and s["risk_tier"] == "confirm" for s in srvs)
+            assert any(s["id"] == "demo_mcp" and s["risk_tier"] == "safe" for s in srvs)
 
             # Re-save sending "***" must keep existing stored secret
             mcp_update = await client.post(

@@ -47,6 +47,11 @@ class EchoGuard:
     def mode(self, value: EchoGuardMode) -> None:
         self._mode = value
 
+    def apply_smart_mode(self, *, is_earbuds: bool) -> EchoGuardMode:
+        """Select optimal runtime duplex mode for earbuds vs open speakers."""
+        self._mode = "full_duplex" if is_earbuds else "adaptive_vad"
+        return self._mode
+
     @property
     def is_speaker_turn_active(self) -> bool:
         """Return True while JARVIS is actively generating/playing a response turn."""

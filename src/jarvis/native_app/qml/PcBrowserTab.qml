@@ -402,7 +402,7 @@ Item {
                                     Text { text: processName; font.family: Tokens.monoFamily; font.pixelSize: Tokens.font2Xs; color: Tokens.textMuted }
                                 }
                                 StudioButton { text: "Focus"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.focusWindow(title) } }
-                                StudioButton { iconName: "close"; variant: "soft_danger"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.closeWindow(title) } }
+                                StudioButton { iconName: "close"; variant: "soft_danger"; compact: true; ToolTip.visible: hovered; ToolTip.text: "Close window"; onClicked: { if (jarvisBridge) jarvisBridge.closeWindow(title) } }
                             }
                         }
                     }
@@ -506,7 +506,7 @@ Item {
                         }
 
                         StudioButton { text: "Switch"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.browserSwitchTab(targetId) } }
-                        StudioButton { iconName: "close"; variant: "soft_danger"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.browserCloseTab(targetId) } }
+                        StudioButton { iconName: "close"; variant: "soft_danger"; compact: true; ToolTip.visible: hovered; ToolTip.text: "Close browser tab"; onClicked: { if (jarvisBridge) jarvisBridge.browserCloseTab(targetId) } }
                     }
                 }
             }
@@ -629,7 +629,21 @@ Item {
                             text: "Recycle"
                             variant: "soft_danger"
                             compact: true
-                            onClicked: { if (jarvisBridge) jarvisBridge.recycleSelectedFile() }
+                            onClicked: {
+                                if (!jarvisBridge) return
+                                var win = root.Window.window
+                                if (win && typeof win.confirmUiAction === "function") {
+                                    win.confirmUiAction(
+                                        "Move file to Recycle Bin?",
+                                        "Move '" + jarvisBridge.selectedFileName + "' to the Windows Recycle Bin?",
+                                        "Move to Recycle Bin",
+                                        true,
+                                        function() { jarvisBridge.recycleSelectedFile() }
+                                    )
+                                } else {
+                                    jarvisBridge.recycleSelectedFile()
+                                }
+                            }
                         }
                     }
 
@@ -638,9 +652,16 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         monospace: true
-                        text: jarvisBridge ? jarvisBridge.selectedFileContent : ""
                         placeholderText: "File preview or editor contents..."
                     }
+                }
+            }
+
+            Connections {
+                target: jarvisBridge ? jarvisBridge : null
+                function onFilesChanged() {
+                    fileEditor.text = jarvisBridge.selectedFileContent
+                    clipField.text = jarvisBridge.clipboardText
                 }
             }
 
@@ -652,7 +673,6 @@ Item {
                     Layout.fillWidth: true
                     leadingIcon: "copy"
                     clearable: true
-                    text: jarvisBridge ? jarvisBridge.clipboardText : ""
                     placeholderText: "Windows clipboard contents..."
                 }
                 StudioButton { iconName: "refresh"; text: "Read Clipboard"; compact: true; onClicked: { if (jarvisBridge) jarvisBridge.readClipboard() } }

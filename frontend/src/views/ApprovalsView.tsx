@@ -176,7 +176,7 @@ export const ApprovalsView: React.FC<ApprovalsViewProps> = ({ mobile = false }) 
               [
                 { id: "strict", title: "STRICT", desc: "Ask before edits/apps/clipboard" },
                 { id: "balanced", title: "BALANCED", desc: "Default safe reads + Tier 2/3 asks" },
-                { id: "autonomous", title: "AUTONOMOUS", desc: "Fast routines; Tier-3 still locked" },
+                { id: "autonomous", title: "AUTONOMOUS", desc: "Auto-run Tier-2 PC/shell/UI/vision; delete & power protected" },
               ] as Array<{ id: SafetyPreset; title: string; desc: string }>
             ).map((p) => (
               <button

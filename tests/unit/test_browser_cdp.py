@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -341,3 +342,95 @@ async def test_browser_manager_launches_isolated_profile_and_cleans_up(
     await mgr.close()
     assert fake_proc.terminated is True
     assert mgr.status()["managed_process_running"] is False
+
+
+@pytest.mark.asyncio
+async def test_peek_tabs_never_launches_browser_when_cdp_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    launched = False
+
+    def _http_handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("closed")
+
+    def _launch(_cmd: list[str]) -> _FakeProc:
+        nonlocal launched
+        launched = True
+        return _FakeProc()  # type: ignore[return-value]
+
+    cdp = CDPSessionClient(
+        port=9444,
+        http_client_factory=lambda: httpx.AsyncClient(transport=httpx.MockTransport(_http_handler)),
+    )
+    settings.browser.cdp_port = 9444
+    mgr = BrowserSessionManager(
+        settings,
+        cdp_client=cdp,
+        process_launcher=_launch,
+        executable_finder=lambda _pref: Path(
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+        ),
+    )
+
+    tabs = await mgr.peek_tabs()
+    assert tabs == []
+    assert launched is False
+    assert mgr.status()["managed_process_running"] is False
+
+
+@pytest.mark.asyncio
+async def test_browser_manager_selects_free_port_when_configured_port_occupied(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    launched_cmds: list[list[str]] = []
+    seen_ports: list[int] = []
+    fake_proc = _FakeProc()
+
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as blocker:
+        blocker.bind(("127.0.0.1", 0))
+        blocker.listen(1)
+        occupied_port = int(blocker.getsockname()[1])
+        settings.browser.cdp_port = occupied_port
+
+        def _http_handler(request: httpx.Request) -> httpx.Response:
+            port = request.url.port or 0
+            seen_ports.append(port)
+            if request.url.path == "/json/version":
+                if port == occupied_port:
+                    raise httpx.ConnectError("non-cdp listener")
+                return httpx.Response(200, json={"Browser": "Edge/131.0"})
+            return httpx.Response(200, json=[])
+
+        def _launch(cmd: list[str]) -> _FakeProc:
+            launched_cmds.append(cmd)
+            return fake_proc  # type: ignore[return-value]
+
+        cdp = CDPSessionClient(
+            port=occupied_port,
+            http_client_factory=lambda: httpx.AsyncClient(
+                transport=httpx.MockTransport(_http_handler)
+            ),
+        )
+        mgr = BrowserSessionManager(
+            settings,
+            cdp_client=cdp,
+            process_launcher=_launch,
+            executable_finder=lambda _pref: Path(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ),
+        )
+
+        tabs = await mgr.list_tabs()
+        assert tabs == []
+        assert len(launched_cmds) == 1
+        active_port = mgr.status()["active_cdp_port"]
+        assert active_port != occupied_port
+        assert f"--remote-debugging-port={active_port}" in " ".join(launched_cmds[0])
+        assert active_port in seen_ports
+
+        await mgr.close()
+        assert mgr.status()["active_cdp_port"] == occupied_port

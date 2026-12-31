@@ -15,12 +15,18 @@ from pydantic import BaseModel, Field, field_validator
 
 from jarvis.config.logging_setup import get_logger
 from jarvis.config.settings import JarvisSettings
+from jarvis.core.grounding import grounding_temperature
+from jarvis.core.tanglish import tamil_to_tanglish
 
 logger = get_logger("jarvis.memory.consolidation")
 
 _CONSOLIDATION_SYSTEM_PROMPT = (
     "You extract durable long-term user memory from a personal assistant transcript "
     "(which may mix English, Tamil, and Tanglish).\n"
+    "STRICT GROUNDING: Extract ONLY facts explicitly stated by the user in the transcript. "
+    "NEVER infer, speculate, or invent unstated preferences, dates, names, or details.\n"
+    "NEVER output Tamil Unicode script characters: write `episode_summary`, `topics`, and "
+    "`facts[].value` in English or natural spoken Tanglish using plain English letters only.\n"
     "Return ONLY valid JSON matching the schema with:\n"
     "1. `episode_summary`: a concise 1-2 sentence summary of what happened in the session.\n"
     "2. `topics`: 1-5 short keyword tags.\n"
@@ -28,6 +34,19 @@ _CONSOLIDATION_SYSTEM_PROMPT = (
     "remembering long-term (skip transient greetings, small talk, or temporary timers). "
     "Use clean snake_case `key` names in English."
 )
+
+
+def _transliterate_payload(payload: ConsolidationPayload) -> ConsolidationPayload:
+    """Convert any stray Tamil Unicode script in extracted memory fields to Tanglish."""
+    return payload.model_copy(
+        update={
+            "episode_summary": tamil_to_tanglish(payload.episode_summary),
+            "topics": [tamil_to_tanglish(t) for t in payload.topics],
+            "facts": [
+                f.model_copy(update={"value": tamil_to_tanglish(f.value)}) for f in payload.facts
+            ],
+        }
+    )
 
 
 class ExtractedFact(BaseModel):
@@ -141,19 +160,27 @@ class MemoryConsolidator:
         api_key = self._settings.gemini_api_key.get_secret_value().strip()
         client = self._client_factory(api_key, self._settings.brain.api_version)
         prompt = f"{_CONSOLIDATION_SYSTEM_PROMPT}\n\nTranscript:\n{transcript}"
+        from jarvis.brain.gemini_live import build_gemini_safety_settings
+
+        config_kwargs: dict[str, Any] = {
+            "response_mime_type": "application/json",
+            "response_schema": ConsolidationPayload,
+            "temperature": grounding_temperature(self._settings.brain.grounding_mode),
+        }
+        safety_settings = build_gemini_safety_settings(self._settings.brain.gemini_safety_mode)
+        if safety_settings is not None:
+            config_kwargs["safety_settings"] = safety_settings
         response = await client.aio.models.generate_content(
             model=self._settings.brain.consolidation_model,
             contents=prompt,
-            config=types.GenerateContentConfig(
-                response_mime_type="application/json",
-                response_schema=ConsolidationPayload,
-                temperature=0.2,
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
         raw_text = (getattr(response, "text", None) or "").strip()
         if not raw_text:
             raise ValueError("Empty response from consolidation model.")
-        return ConsolidationPayload.model_validate_json(_strip_code_fences(raw_text))
+        return _transliterate_payload(
+            ConsolidationPayload.model_validate_json(_strip_code_fences(raw_text))
+        )
 
     async def _extract_via_ollama(self, transcript: str) -> ConsolidationPayload:
         base_url = self._settings.memory.ollama_base_url.rstrip("/")
@@ -180,6 +207,9 @@ class MemoryConsolidator:
                     "model": model,
                     "stream": False,
                     "format": "json",
+                    "options": {
+                        "temperature": grounding_temperature(self._settings.brain.grounding_mode)
+                    },
                     "messages": [
                         {
                             "role": "system",
@@ -197,4 +227,6 @@ class MemoryConsolidator:
         raw_content = ((data.get("message") or {}).get("content") or "").strip()
         if not raw_content:
             raise ValueError("Empty JSON response from Ollama consolidation.")
-        return ConsolidationPayload.model_validate_json(_strip_code_fences(raw_content))
+        return _transliterate_payload(
+            ConsolidationPayload.model_validate_json(_strip_code_fences(raw_content))
+        )

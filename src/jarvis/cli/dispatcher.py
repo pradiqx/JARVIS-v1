@@ -9,6 +9,7 @@ from collections.abc import Callable, Sequence
 from jarvis.cli.client import ControlClient, ControlClientError
 from jarvis.cli.formatters import render_json, strip_ansi
 from jarvis.cli.handlers import (
+    AudioHandlersMixin,
     ExtensionsHandlersMixin,
     PcFilesHandlersMixin,
     SecurityMemoryHandlersMixin,
@@ -46,6 +47,8 @@ _DEFAULT_ACTIONS: dict[str, str] = {
     "rag": "list",
     "vision": "status",
     "logs": "tail",
+    "telegram": "status",
+    "audio": "status",
 }
 
 _TOP_LEVEL_ALIASES: dict[str, list[str]] = {
@@ -65,6 +68,7 @@ _TOP_LEVEL_ALIASES: dict[str, list[str]] = {
 
 
 class CliControlDispatcher(
+    AudioHandlersMixin,
     SystemHandlersMixin,
     PcFilesHandlersMixin,
     WorkspaceHandlersMixin,

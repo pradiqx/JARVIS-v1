@@ -143,7 +143,13 @@ def test_save_and_reload_all_15_sections(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     settings = load_settings(ensure_dirs=True, anchor_caches=False)
+    assert settings.brain.persona_register == "direct"
+    assert settings.brain.gemini_safety_mode == "off"
+    assert settings.web.safety_preset == "autonomous"
+
     settings.app.log_level = "WARNING"
+    settings.brain.gemini_safety_mode = "relaxed"
+    settings.brain.custom_instructions = "Answer directly with zero fluff."
     settings.lifecycle.wake_phrases = ["hi jarvis", "wake"]
     settings.tools.default_location = "Chennai, IN"
     settings.tools.app_aliases["notes"] = "notepad.exe"
@@ -165,6 +171,8 @@ def test_save_and_reload_all_15_sections(tmp_path: Path, monkeypatch: pytest.Mon
 
     reloaded = load_settings(ensure_dirs=False, anchor_caches=False)
     assert reloaded.app.log_level == "WARNING"
+    assert reloaded.brain.gemini_safety_mode == "relaxed"
+    assert reloaded.brain.custom_instructions == "Answer directly with zero fluff."
     assert reloaded.lifecycle.wake_phrases == ["hi jarvis", "wake"]
     assert reloaded.tools.default_location == "Chennai, IN"
     assert reloaded.tools.app_aliases["notes"] == "notepad.exe"

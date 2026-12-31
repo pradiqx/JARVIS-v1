@@ -89,6 +89,7 @@ class TranscriptEvent(BaseEvent):
     text: str
     language: str | None = None
     is_final: bool = True
+    verification: Literal["", "verified", "unverified", "action_failed"] = ""
 
 
 class InterruptPlaybackEvent(BaseEvent):
@@ -125,7 +126,7 @@ class ConfirmationResponseEvent(BaseEvent):
 
     request_id: str
     approved: bool
-    channel: Literal["voice", "gui", "cli", "timeout"]
+    channel: Literal["voice", "gui", "cli", "telegram", "timeout"]
 
 
 class ToolResultEvent(BaseEvent):
@@ -143,6 +144,17 @@ class MemoryUpdatedEvent(BaseEvent):
 
     operation: Literal["add", "update", "delete", "consolidate"]
     count: int = 1
+
+
+class MemoryConflictEvent(BaseEvent):
+    """Emitted when a high-confidence new fact contradicts an existing stored fact."""
+
+    key: str
+    category: str
+    old_value: str
+    new_value: str
+    old_confidence: float
+    new_confidence: float
 
 
 class ReminderTriggeredEvent(BaseEvent):

@@ -259,9 +259,9 @@ def test_native_bridge_lifecycle_and_domains(tmp_path: Path, monkeypatch: Any) -
         reloaded = load_settings(anchor_caches=False)
         assert reloaded.gui.native_dark is True
 
-        # 2. DPAPI Secret round-trip stores encrypted without leaking value
+        # 2. DPAPI Secret round-trip stores encrypted without leaking value (offloaded async)
         bridge.saveDpapiSecret("TEST_CONNECTOR_TOKEN", "super-secret-123")
-        assert bridge.secretsModel.rowCount() >= 1
+        assert _pump_until(app, lambda: bridge.secretsModel.rowCount() >= 1)
         row_keys = [
             bridge.secretsModel.getRow(i)["key"] for i in range(bridge.secretsModel.rowCount())
         ]
@@ -271,6 +271,7 @@ def test_native_bridge_lifecycle_and_domains(tmp_path: Path, monkeypatch: Any) -
             == "super-secret-123"
         )
         bridge.deleteDpapiSecret("TEST_CONNECTOR_TOKEN")
+        assert _pump_until(app, lambda: bridge.secretsModel.rowCount() == 0)
 
         # 3. Transcript streaming across threads (including Tamil UTF-8)
         asyncio.run_coroutine_threadsafe(
@@ -288,10 +289,10 @@ def test_native_bridge_lifecycle_and_domains(tmp_path: Path, monkeypatch: Any) -
         assert _pump_until(app, lambda: bridge.transcriptModel.rowCount() == 1)
         assert "வணக்கம்" in bridge.transcriptModel.entries()[0].text
 
-        # 4. Safety preset update applies real PolicyEngine overrides
+        # 4. Safety preset update applies real PolicyEngine preset baseline
         bridge.applySafetyPreset("strict")
         assert _pump_until(app, lambda: bridge.safetyPreset == "strict")
-        assert mgr.policy_engine.get_tool_tier_override("open_app") == "confirm"
+        assert mgr.policy_engine.get_preset_tier_override("open_app") == "confirm"
 
         # 5. Memory remember + recall + forget
         bridge.rememberFact("preference", "coffee", "Filter coffee low sugar")
@@ -308,9 +309,9 @@ def test_native_bridge_lifecycle_and_domains(tmp_path: Path, monkeypatch: Any) -
         bridge.searchRag("Tamil handbook")
         assert _pump_until(app, lambda: bridge.ragMatchesModel.rowCount() >= 1)
 
-        # 7. Real folder browsing without dummy placeholders
+        # 7. Real folder browsing without dummy placeholders (offloaded async)
         bridge.openFolder(str(tmp_path / "docs"))
-        assert bridge.filesModel.rowCount() == 1
+        assert _pump_until(app, lambda: bridge.filesModel.rowCount() == 1)
         assert bridge.filesModel.getRow(0)["name"] == "handbook.txt"
 
         # 8. Tier-3 confirmation prompt queued & resolved cleanly
@@ -451,3 +452,188 @@ def test_cli_app_flag_parsing_and_dispatch(monkeypatch: Any) -> None:
     assert called["text_only"] is True
     assert called["no_tray"] is True
     assert called["echo_guard_mode"] == "full_duplex"
+
+
+def test_bridge_inch26_offline_ai_settings_and_token_properties(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "")
+    app = ensure_qt_application(["--offscreen"])
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    settings.memory.enable_embeddings = False
+    settings.ensure_runtime_dirs()
+
+    async def _noop_async(*_a: Any, **_kw: Any) -> Any:
+        return None
+
+    async def _fake_list_models(*_a: Any, **_kw: Any) -> list[str]:
+        return ["gemma3:4b", "qwen2.5vl:3b"]
+
+    monkeypatch.setattr(
+        "jarvis.native_app._bridge_audio_pc.list_local_ollama_models", _fake_list_models
+    )
+
+    bus = EventBus()
+    loop = asyncio.new_event_loop()
+    ready = threading.Event()
+    t = threading.Thread(
+        target=lambda: (asyncio.set_event_loop(loop), ready.set(), loop.run_forever()),
+        daemon=True,
+    )
+    t.start()
+    ready.wait()
+
+    mgr = SessionManager(
+        settings,
+        event_bus=bus,
+        capture=_DummyCapture(),
+        playback=_DummyPlayback(),
+        engine=_DummyEngine(),
+        offline_engine=_DummyEngine(),
+    )
+    monkeypatch.setattr(mgr, "reconnect_with_updated_config", _noop_async)
+    mgr._last_turn_tokens = 25
+    mgr._session_tokens = 120
+
+    bridge = NativeBridge(settings)
+    bridge.attach(mgr, bus, loop)
+    try:
+        bridge.refreshOllamaModels()
+        assert _pump_until(app, lambda: "qwen2.5vl:3b" in bridge.ollamaModelsList)
+
+        bridge.saveOfflineAiSettings("gemma3:4b", "qwen2.5vl:3b", "winrt_warm", True)
+        assert _pump_until(app, lambda: bridge.affectiveDialogEnabled is True)
+        assert bridge.offlineModel == "gemma3:4b"
+        assert bridge.offlineVisionModel == "qwen2.5vl:3b"
+        assert bridge.offlineTtsBackend == "winrt_warm"
+
+        bridge.refreshTelemetryOnly()
+        assert _pump_until(app, lambda: bridge.sessionTokens == 120)
+        assert bridge.lastTurnTokens == 25
+
+        # Inch 29: Mini-Orb, Rich Chat Cards, and 24h Sparkline arrays
+        assert bridge.miniOrbVisible is False
+        bridge.toggleMiniOrb()
+        assert bridge.miniOrbVisible is True
+        bridge.executeCommandPaletteItem("action", "toggle_mini_orb")
+        assert bridge.miniOrbVisible is False
+
+        bridge._on_main_tool_activity(
+            "result",
+            "rag_search",
+            True,
+            "Found 2 cited chunks",
+            '{"query": "voice", "count": 2, "matches": [{"citation": "doc.md", "content": "ok"}]}',
+        )
+        last_idx = bridge.transcriptModel.index(bridge.transcriptModel.rowCount() - 1, 0)
+        assert bridge.transcriptModel.data(last_idx, TranscriptListModel.CardTypeRole) == "rag"
+        assert "doc.md" in bridge.transcriptModel.data(last_idx, TranscriptListModel.CardJsonRole)
+
+        bridge.openRichCardSection("rag")
+        assert bridge.activeTab == 6
+        assert len(bridge.cpuHistory) == 24
+        assert len(bridge.ramHistory) == 24
+        assert len(bridge.hourlyAuditCounts) == 24
+
+        # Direct persona, Gemini safety mode, custom instructions & autonomous preset
+        bridge.setPersonaRegister("direct")
+        assert _pump_until(app, lambda: bridge.personaRegister == "direct")
+
+        bridge.saveResponseSafetySettings("relaxed", "No preamble.")
+        assert _pump_until(app, lambda: bridge.geminiSafetyMode == "relaxed")
+        assert bridge.customInstructions == "No preamble."
+
+        bridge.applySafetyPreset("autonomous")
+        assert _pump_until(
+            app, lambda: mgr.policy_engine.get_preset_tier_override("run_powershell") == "safe"
+        )
+        assert mgr.policy_engine.get_preset_tier_override("delete_file") is None
+        assert mgr.policy_engine.get_preset_tier_override("power_control") is None
+
+        # Dedicated Action Tiers: manual override survives preset switch + bulk category + filter
+        bridge.setToolTierOverride("delete_file", "safe")
+        assert _pump_until(app, lambda: bridge.customTierOverrideCount == 1)
+        bridge.applySafetyPreset("strict")
+        assert _pump_until(app, lambda: bridge.safetyPreset == "strict")
+        assert mgr.policy_engine.get_tool_tier_override("delete_file") == "safe"
+        assert mgr.policy_engine.get_preset_tier_override("write_text_file") == "confirm"
+
+        bridge.setActionTierFilter("", "custom")
+        assert len(bridge.actionTierGroups) == 1
+        assert bridge.actionTierGroups[0]["tools"][0]["name"] == "delete_file"
+
+        bridge.setActionTierFilter("", "all")
+        bridge.setCategoryToolTier("Shell & Scripts", "restricted")
+        assert _pump_until(app, lambda: bridge.customTierOverrideCount >= 2)
+        assert mgr.policy_engine.get_tool_tier_override("run_powershell") == "restricted"
+
+        bridge.resetAllToolTiers()
+        assert _pump_until(app, lambda: bridge.customTierOverrideCount == 0)
+        assert mgr.policy_engine.get_preset_tier_override("write_text_file") == "confirm"
+
+        bridge.allowUserHomeRoot()
+        assert str(Path.home()) in mgr.policy_engine.get_guardrails()["allowed_roots"]
+
+        # UX Transform: logger defined, Feature Guide, Undo toast, unfiltered palette cache,
+        # reducedMotion, and live hotkey reloader rollback
+        import jarvis.native_app.bridge as bridge_mod
+
+        assert hasattr(bridge_mod, "logger")
+
+        # Feature Guide answers offline and navigates directly
+        bridge.askFeatureGuide("where do I change action tiers to tier 1?")
+        assert _pump_until(app, lambda: bridge.guideMessagesModel.rowCount() >= 2)
+        guide_row = bridge.guideMessagesModel.getRow(1)
+        assert "Action Tiers" in guide_row["text"]
+        assert bridge.guideOpen is True
+
+        jumped: list[tuple[int, int, str]] = []
+        bridge.featureJumpRequested.connect(lambda t, s, tgt: jumped.append((t, s, tgt)))
+        bridge.navigateToFeature(5, 1, "")
+        assert bridge.activeTab == 5
+        assert jumped[-1] == (5, 1, "")
+
+        # Undo toast restores forgotten memory fact
+        bridge.rememberFact("preference", "tea_pref", "Masala Chai")
+        assert _pump_until(app, lambda: bridge.memoryFactsModel.rowCount() >= 1)
+        fact_id = int(bridge.memoryFactsModel.getRow(0)["itemId"])
+        undo_ids: list[str] = []
+        bridge.toastAddedEx.connect(
+            lambda _tid, _msg, _kind, _lbl, aid, _st: undo_ids.append(aid) if aid else None
+        )
+        bridge.forgetFact(fact_id)
+        assert _pump_until(app, lambda: bridge.memoryFactsModel.rowCount() == 0 and bool(undo_ids))
+        bridge.executeToastAction(undo_ids[-1])
+        assert _pump_until(app, lambda: bridge.memoryFactsModel.rowCount() >= 1)
+
+        # Tool Studio search must NOT drop non-matching tools from Ctrl+K palette
+        bridge.searchTools("weather")
+        palette_all = bridge.searchCommandPalette("powershell")
+        assert any(item["payload"] == "run_powershell" for item in palette_all)
+
+        # Live hotkey reloader rejects conflicting hotkey and preserves previous one
+        mgr.settings.gui.hotkey = "Ctrl+Shift+J"
+        bridge.setHotkeyReloader(lambda hk: (False, f"{hk} in use"))
+        bridge.saveAudioVoiceSettings(0.5, 650, 0.5, 90, "minimal", False, False, True, "", "Alt+Z")
+        assert _pump_until(app, lambda: "unchanged" in bridge.statusBannerText)
+        assert mgr.settings.gui.hotkey == "Ctrl+Shift+J"
+
+        # _run_bg supports on_error callback for async failures
+        captured_errors: list[str] = []
+
+        async def _boom(_mgr: Any) -> None:
+            raise RuntimeError("hfp_test_failure")
+
+        bridge._run_bg(
+            _boom,
+            on_error=lambda exc: captured_errors.append(str(exc)),
+            error_prefix="Connect test",
+            track_busy=False,
+        )
+        assert _pump_until(app, lambda: bool(captured_errors))
+        assert captured_errors == ["hfp_test_failure"]
+    finally:
+        bridge.detach()
+        loop.call_soon_threadsafe(loop.stop)
+        t.join(timeout=5.0)

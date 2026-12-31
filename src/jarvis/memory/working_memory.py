@@ -30,6 +30,7 @@ class WorkingMemory:
         self._started_at_utc = utc_now_iso()
         self._recent: deque[WorkingTurn] = deque(maxlen=self._max_turns)
         self._session_turns: list[WorkingTurn] = []
+        self._rollover_queue: list[WorkingTurn] = []
 
     @property
     def session_id(self) -> str:
@@ -72,10 +73,29 @@ class WorkingMemory:
             language=language,
             timestamp_utc=utc_now_iso(),
         )
+        if not self._incognito and len(self._recent) == self._max_turns:
+            self._rollover_queue.append(self._recent[0])
         self._recent.append(turn)
         if len(self._session_turns) < 200:
             self._session_turns.append(turn)
         return turn, (not self._incognito)
+
+    def consume_rollover_batch(self, min_turns: int = 8) -> list[WorkingTurn]:
+        """Pop accumulated evicted turns once batch threshold is reached for micro-consolidation."""
+        if self._incognito or len(self._rollover_queue) < max(2, int(min_turns)):
+            return []
+        batch = list(self._rollover_queue)
+        self._rollover_queue.clear()
+        return batch
+
+    @staticmethod
+    def format_turns(turns: list[WorkingTurn]) -> str:
+        """Format an explicit slice of WorkingTurn records into a consolidation transcript."""
+        lines: list[str] = []
+        for turn in turns:
+            label = "User" if turn.speaker == "user" else "JARVIS"
+            lines.append(f"{label}: {turn.text}")
+        return "\n".join(lines)
 
     def recent_turns(self, limit: int | None = None) -> list[WorkingTurn]:
         """Return recent working turns in chronological order."""
@@ -97,6 +117,7 @@ class WorkingMemory:
         """Clear in-memory turn buffers and start a fresh session_id."""
         self._recent.clear()
         self._session_turns.clear()
+        self._rollover_queue.clear()
         self._session_id = uuid4().hex[:12]
         self._started_at_utc = utc_now_iso()
         return self._session_id

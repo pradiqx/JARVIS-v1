@@ -11,19 +11,26 @@ audio:
   output_sample_rate: 24000
   channels: 1
   chunk_ms: 20
-  prebuffer_ms: 40
+  prebuffer_ms: 20
   playback_buffer_seconds: 8.0
   fade_out_ms: 5
   rms_emit_hz: 25
   capture_queue_max_frames: 100
   vad_threshold: 0.5
-  vad_silence_ms: 650
+  vad_silence_ms: 420
   preroll_ms: 500
   echo_guard_mode: "half_duplex"
   echo_vad_threshold: 0.85
-  echo_tail_holdoff_ms: 450
+  echo_tail_holdoff_ms: 220
   input_device: null
   output_device: null
+  earbuds:
+    mode: "system"
+    target_device_name: "OnePlus Nord Buds 4 Pro"
+    input_device: null
+    output_device: null
+    auto_fallback_to_system: true
+    prefer_handsfree_mic: true
 
 brain:
   model: "gemini-4-live"
@@ -33,8 +40,13 @@ brain:
   voice_name: "ta-in-techagent-2"
   voice_language_code: null
   language_mode: "adaptive"
-  persona_register: "respectful_tanglish"
+  persona_register: "direct"
+  gemini_safety_mode: "off"
+  grounding_mode: "strict"
+  custom_instructions: ""
   enable_google_search: false
+  enable_affective_dialog: false
+  enable_proactive_audio: false
 
 lifecycle:
   start_sleeping: false
@@ -130,11 +142,14 @@ offline:
   enabled: true
   ollama_base_url: "http://127.0.0.1:11434"
   ollama_model: "qwen2.5:3b"
+  ollama_vision_model: ""
   request_timeout_seconds: 90.0
   cloud_reconnect_probe_seconds: 45.0
   stt_backend: "auto"
   whisper_model_size: "base"
   tts_backend: "auto"
+  kokoro_voice: "af_heart"
+  stream_sentences: true
   tts_english_voice: "Microsoft David Desktop"
   tts_tamil_voice: "Microsoft Valluvar"
   max_history_turns: 12
@@ -176,11 +191,14 @@ rag:
   default_top_k: 5
   auto_inject_context: false
   auto_inject_max_chunks: 2
+  watched_folders: []
+  watch_sync_interval_seconds: 5.0
 
 onboarding:
   completed: false
   desktop_shortcut_created: false
   autostart_enabled: false
+  launch_mode: "app"
 
 web:
   enabled: true
@@ -193,6 +211,18 @@ web:
   reduced_motion: false
   sidebar_collapsed: false
   developer_mode: false
-  safety_preset: "balanced"
+  safety_preset: "autonomous"
+
+telegram:
+  enabled: false
+  bot_username: ""
+  allowed_user_ids: []
+  allowed_chat_ids: []
+  poll_timeout_seconds: 25
+  forward_assistant_replies: true
+  forward_alerts: true
+  forward_confirmations: true
+  api_base_url: "https://api.telegram.org"
+
 
 

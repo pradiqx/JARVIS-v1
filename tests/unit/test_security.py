@@ -248,3 +248,83 @@ async def test_custom_tool_tier_overrides_and_tier3_warning_events(tmp_path: Pat
     assert "Restricted" in reqs[0].warning_message
     await broker.resolve(approved=True, channel="gui", request_id=reqs[0].request_id)
     assert await task == (True, "gui")
+
+
+def test_apply_safety_preset_autonomous_and_hard_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from jarvis.config.settings import load_settings
+    from jarvis.security import PolicyAction, SecurityPolicyEngine, apply_safety_preset
+    from jarvis.tools.builtin import register_default_tools
+    from jarvis.tools.registry import ToolRegistry
+
+    monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
+    settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
+    reg = ToolRegistry()
+    register_default_tools(reg, settings, lambda _r: None)
+    policy = SecurityPolicyEngine(settings.security)
+
+    applied = apply_safety_preset(policy, reg, settings, "autonomous")
+    assert applied == "autonomous"
+    assert settings.security.default_external_mcp_tier == "safe"
+    assert settings.security.screen_vision_opt_in_required is False
+    assert policy.is_opted_in("screen_vision") is True
+
+    for auto_tool in ("write_text_file", "run_powershell", "browser_navigate", "mouse_click"):
+        assert policy.get_preset_tier_override(auto_tool) == "safe"
+        assert policy.get_effective_tier(auto_tool, RiskTier.CONFIRM) == "safe"
+        assert policy.get_tool_tier_override(auto_tool) is None
+    assert policy.get_preset_tier_override("delete_file") is None
+    assert policy.get_preset_tier_override("power_control") is None
+
+    # Manual override survives switching autonomous -> strict -> balanced until reset
+    assert policy.set_tool_tier_override("delete_file", "safe") == "safe"
+    assert policy.set_tool_tier_override("open_app", "restricted") == "restricted"
+
+    apply_safety_preset(policy, reg, settings, "strict")
+    assert policy.get_preset_tier_override("write_text_file") == "confirm"
+    assert policy.get_tool_tier_override("delete_file") == "safe"
+    assert policy.get_effective_tier("delete_file", RiskTier.CONFIRM) == "safe"
+    assert policy.get_tool_tier_override("open_app") == "restricted"
+    assert policy.get_effective_tier("open_app", RiskTier.SAFE) == "restricted"
+
+    apply_safety_preset(policy, reg, settings, "balanced")
+    assert policy.get_preset_tier_overrides() == {}
+    assert policy.get_tool_tier_override("delete_file") == "safe"
+    assert policy.get_tool_tier_override("open_app") == "restricted"
+
+    # Bulk set & clear only manual overrides while keeping active preset baseline
+    apply_safety_preset(policy, reg, settings, "autonomous")
+    changed = policy.set_tool_tier_overrides_bulk(["delete_file", "power_control"], "disabled")
+    assert changed == 2
+    assert "delete_file" in policy.disabled_tool_names()
+    assert policy.evaluate("power_control", RiskTier.CONFIRM, {}).action == PolicyAction.DENY
+    with pytest.raises(ValueError, match="Unsupported"):
+        policy.set_tool_tier_overrides_bulk(["open_app"], "invalid")
+
+    policy.clear_tool_tier_overrides()
+    assert policy.get_tool_tier_overrides() == {}
+    assert policy.get_preset_tier_override("write_text_file") == "safe"
+
+    # Protected paths (.env, C:/Windows) still hard-blocked even under autonomous mode
+    blocked_env = policy.evaluate(
+        "write_text_file",
+        RiskTier.CONFIRM,
+        {"path": str(tmp_path / ".env")},
+        path_keys=("path",),
+    )
+    assert blocked_env.action == PolicyAction.DENY
+
+    blocked_sys = policy.evaluate(
+        "write_text_file",
+        RiskTier.CONFIRM,
+        {"path": r"C:\Windows\System32\drivers\etc\hosts"},
+        path_keys=("path",),
+    )
+    assert blocked_sys.action == PolicyAction.DENY
+
+    # After clearing manual overrides, delete_file and power_control require confirmation again
+    del_dec = policy.evaluate("delete_file", RiskTier.CONFIRM, {"path": str(tmp_path / "a.txt")})
+    assert del_dec.action == PolicyAction.REQUIRE_CONFIRMATION
+    pwr_dec = policy.evaluate("power_control", RiskTier.CONFIRM, {"action": "shutdown"})
+    assert pwr_dec.action == PolicyAction.REQUIRE_CONFIRMATION

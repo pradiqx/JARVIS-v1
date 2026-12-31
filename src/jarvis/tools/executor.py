@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from jarvis.config.logging_setup import get_logger
+from jarvis.core.errors import classify_error, format_validation_error
 from jarvis.core.event_bus import EventBus
 from jarvis.core.events import ToolCallRequestedEvent, ToolResultEvent
 from jarvis.security.audit_logger import AuditLogger, sanitize_arguments
@@ -125,7 +126,7 @@ class ToolExecutor:
         try:
             validated_args = tool.args_schema.model_validate(raw_args)
         except ValidationError as exc:
-            msg = f"Invalid arguments for '{tool.name}': {exc.errors()}"
+            msg = format_validation_error(tool.name, exc)
             self._audit.record(
                 session_id=self._session_id,
                 tool_name=tool.name,
@@ -145,7 +146,16 @@ class ToolExecutor:
                     source="tools.executor",
                 )
             )
-            return ToolResultPayload(call_id=call.call_id, name=tool.name, response={"error": msg})
+            return ToolResultPayload(
+                call_id=call.call_id,
+                name=tool.name,
+                response={
+                    "error": msg,
+                    "error_kind": "validation",
+                    "retryable": False,
+                    "recovery_hint": "Check the required fields and value types, then try again.",
+                },
+            )
 
         summary = tool.summarize_call(validated_args)
         effective_tier = tool.effective_risk_tier(validated_args)
@@ -275,17 +285,39 @@ class ToolExecutor:
                 )
             approval_channel = channels[0] if len(set(channels)) == 1 else "+".join(channels)
 
+        error_meta: dict[str, Any] = {}
         try:
             async with asyncio.timeout(tool.timeout_seconds):
                 result = await tool.execute(validated_args)
-        except TimeoutError:
-            result = ToolResult(
-                success=False,
-                error=f"Tool '{tool.name}' timed out after {tool.timeout_seconds}s.",
+        except TimeoutError as exc:
+            classified = classify_error(
+                f"Tool '{tool.name}' timed out after {tool.timeout_seconds}s.",
+                service=tool.name,
             )
+            error_meta = {
+                "error_kind": classified.kind,
+                "retryable": classified.retryable,
+                "recovery_hint": classified.recovery_hint,
+            }
+            logger.warning("tool_execution_timeout", tool_name=tool.name, error=str(exc))
+            result = ToolResult(success=False, error=classified.message)
         except Exception as exc:
             logger.exception("tool_execution_failed", tool_name=tool.name)
+            classified = classify_error(exc, service=tool.name)
+            error_meta = {
+                "error_kind": classified.kind,
+                "retryable": classified.retryable,
+                "recovery_hint": classified.recovery_hint,
+            }
             result = ToolResult(success=False, error=f"Tool '{tool.name}' failed: {exc}")
+
+        if not result.success and not error_meta and result.error:
+            classified = classify_error(result.error, service=tool.name)
+            error_meta = {
+                "error_kind": classified.kind,
+                "retryable": classified.retryable,
+                "recovery_hint": classified.recovery_hint,
+            }
 
         duration_ms = (time.monotonic() - start) * 1000.0
         outcome_text = "ok" if result.success else (result.error or "failed")
@@ -311,6 +343,10 @@ class ToolExecutor:
             )
         )
         response_dict = result.to_response_dict()
+        if not result.success and error_meta:
+            for k, v in error_meta.items():
+                if v != "" and k not in response_dict:
+                    response_dict[k] = v
         if tool.untrusted_external_output and result.success:
             srv_id = getattr(tool, "server_id", None)
             src_label = f"mcp:{srv_id}" if srv_id else f"external:{tool.name}"

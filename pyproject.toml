@@ -39,6 +39,10 @@ dependencies = [
 offline-stt = [
     "faster-whisper>=1.1.0",
 ]
+neural-tts = [
+    "kokoro-onnx>=0.4.7",
+    "soundfile>=0.12.1",
+]
 
 [dependency-groups]
 dev = [

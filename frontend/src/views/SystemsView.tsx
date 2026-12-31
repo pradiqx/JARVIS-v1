@@ -306,7 +306,7 @@ export const SystemsView: React.FC<SystemsViewProps> = ({ mobile = false }) => {
                     onClick={() => void sessionAction("language", { mode: lang })}
                     className={`hud-btn flex-1 ${snapshot.language_mode === lang ? "primary" : ""}`}
                   >
-                    {lang === "tamil" ? "தமிழ்" : lang.toUpperCase()}
+                    {lang === "tamil" ? "TANGLISH" : lang.toUpperCase()}
                   </button>
                 ))}
               </div>
@@ -605,7 +605,7 @@ export const SystemsView: React.FC<SystemsViewProps> = ({ mobile = false }) => {
             type="text"
             value={chatPrompt}
             onChange={(e) => setChatPrompt(e.target.value)}
-            placeholder="Message JARVIS in English, தமிழ், or Tanglish..."
+            placeholder="Message JARVIS in English or Tanglish..."
             className="hud-input flex-1"
           />
           <button type="submit" disabled={sending || !chatPrompt.trim()} className="hud-btn big primary">

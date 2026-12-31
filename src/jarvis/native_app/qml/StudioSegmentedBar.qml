@@ -35,8 +35,20 @@ Rectangle {
                 width: segItemRow.implicitWidth + 22
                 radius: Tokens.radiusSm
                 color: selected ? Tokens.bgSurface : (segArea.containsMouse ? Tokens.bgHover : "transparent")
-                border.width: selected ? 1 : 0
-                border.color: selected ? Tokens.borderStrong : "transparent"
+                border.width: activeFocus ? 2 : (selected ? 1 : 0)
+                border.color: activeFocus ? Tokens.borderFocus : (selected ? Tokens.borderStrong : "transparent")
+                activeFocusOnTab: true
+                Accessible.role: Accessible.PageTab
+                Accessible.name: itemLabel
+
+                Keys.onSpacePressed: {
+                    root.currentIndex = index
+                    root.activated(index)
+                }
+                Keys.onReturnPressed: {
+                    root.currentIndex = index
+                    root.activated(index)
+                }
 
                 Behavior on color { ColorAnimation { duration: Tokens.animFast } }
 

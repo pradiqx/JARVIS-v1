@@ -28,6 +28,7 @@ async def test_screen_vision_opt_in_streaming_and_sleep_auto_reset(
     monkeypatch.setenv("JARVIS_HOME", str(tmp_path))
     settings = load_settings(env_file=tmp_path / ".env", anchor_caches=False)
     settings.memory.enable_embeddings = False
+    settings.web.safety_preset = "balanced"
     settings.vision.max_fps = 2.0  # fast polling in test
 
     bus = EventBus()
